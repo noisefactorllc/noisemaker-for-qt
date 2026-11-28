@@ -2182,7 +2182,7 @@ class HarnessContractTests(unittest.TestCase):
             "--output", str(manifest_path), "--names-file", str(names_file),
         ], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        entries = {e["out"].rsplit("/", 1)[-1]: e for e in json.loads(manifest_path.read_text())}
+        entries = {Path(e["out"]).name: e for e in json.loads(manifest_path.read_text())}
         self.assertEqual(entries["scope.candidate.png"].get("audioState"), str(parity / "programs" / "scope.audio.json"))
         self.assertNotIn("midiState", entries["scope.candidate.png"])
         self.assertEqual(entries["roll.candidate.png"].get("midiState"), str(parity / "programs" / "roll.midi.json"))
