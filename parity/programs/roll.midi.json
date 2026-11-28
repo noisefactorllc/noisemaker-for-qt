@@ -1,0 +1,35 @@
+{
+  "clockCount": 96,
+  "notes": [
+    {
+      "channel": 1,
+      "key": 60,
+      "velocity": 100
+    },
+    {
+      "channel": 1,
+      "key": 64,
+      "velocity": 64
+    },
+    {
+      "channel": 2,
+      "key": 48,
+      "velocity": 127
+    },
+    {
+      "channel": 5,
+      "key": 72,
+      "velocity": 96
+    },
+    {
+      "channel": 9,
+      "key": 55,
+      "velocity": 80
+    },
+    {
+      "channel": 13,
+      "key": 67,
+      "velocity": 112
+    }
+  ]
+}

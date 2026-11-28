@@ -83,6 +83,13 @@ def main():
         mesh = args.root / "parity" / "programs" / f"{name}.obj"
         if mesh.exists():
             entry["mesh"] = str(mesh)
+        # Optional recorded signal inputs: sidecar audio/MIDI JSON fixtures.
+        audio_state = args.root / "parity" / "programs" / f"{name}.audio.json"
+        if audio_state.exists():
+            entry["audioState"] = str(audio_state)
+        midi_state = args.root / "parity" / "programs" / f"{name}.midi.json"
+        if midi_state.exists():
+            entry["midiState"] = str(midi_state)
         textures = external_textures(out_dir, name)
         if textures:
             entry["externalTextures"] = textures

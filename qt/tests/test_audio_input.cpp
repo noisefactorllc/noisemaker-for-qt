@@ -128,6 +128,20 @@ int main(int argc, char** argv) {
     backend.render(scope, 0.0);
     check(imagesDiffer(silent, backend.readSurface()), "synth/scope draws the audioWaveform engine input");
 
+    const nm::Graph spectrum = nm::compileGraph(QStringLiteral("search synth\nspectrum().write(o0)\nrender(o0)"), registry);
+    nm::Backend spectrumBackend;
+    spectrumBackend.setup(nullptr, QStringLiteral("qt/noisemaker"), QSize(64, 64));
+    nm::AudioInput spectrumInput;
+    spectrumBackend.setAudioState(spectrumInput.snapshot());
+    spectrumBackend.render(spectrum, 0.0);
+    const QImage silentSpectrum = spectrumBackend.readSurface();
+    spectrumInput.pushDefault(loud.data(), 128 * 4, 1);
+    spectrumInput.update();
+    spectrumBackend.setAudioState(spectrumInput.snapshot());
+    spectrumBackend.render(spectrum, 0.0);
+    check(imagesDiffer(silentSpectrum, spectrumBackend.readSurface()),
+          "synth/spectrum draws the audioSpectrum engine input");
+
     const nm::Graph roll = nm::compileGraph(QStringLiteral("search synth\nroll().write(o0)\nrender(o0)"), registry);
     nm::Backend rollBackend;
     rollBackend.setup(nullptr, QStringLiteral("qt/noisemaker"), QSize(64, 64));

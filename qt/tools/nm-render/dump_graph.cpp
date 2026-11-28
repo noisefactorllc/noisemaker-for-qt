@@ -28,6 +28,7 @@
 #include "flag_hooks.h"
 #include "frame_args.h"
 #include "host_meshes.h"
+#include "host_signals.h"
 #include "host_textures.h"
 
 #include "../../noisemaker/compiler/dsl_compiler.h"
@@ -87,11 +88,14 @@ QString readTextFile(const QString& path) {
 // when the caller passes a target.
 QImage renderGraph(const nm::Graph& graph, const QString& dataRoot, QSize size, double time, int frames,
                    const QString& meshPath, const nm::HostTextures& externalTextures,
+                   const QString& audioStatePath, const QString& midiStatePath,
                    nm::Backend::GlInfo* glInfo = nullptr) {
     nm::Backend backend;
     backend.setup(nullptr, dataRoot, size);
     nm::loadHostMeshes(backend, graph, meshPath);
     nm::loadHostTextures(backend, graph, externalTextures);
+    nm::loadHostAudio(backend, audioStatePath);
+    nm::loadHostMidi(backend, midiStatePath);
     for (int i = 0; i < frames; ++i) {
         backend.render(graph, time);
     }
@@ -135,6 +139,8 @@ int handleDsl(const QStringList& args) {
     const QString framesText = findValue(args, QStringLiteral("--frames"));
     const QString outPath = findValue(args, QStringLiteral("--out"));
     const QString meshPath = findValue(args, QStringLiteral("--mesh"));
+    const QString audioStatePath = findValue(args, QStringLiteral("--audio-state"));
+    const QString midiStatePath = findValue(args, QStringLiteral("--midi-state"));
 
     if (dslPath.isEmpty() || sizeText.isEmpty() || outPath.isEmpty()) {
         std::fprintf(stderr, "ERROR: --dsl, --size, and --out are required\n");
@@ -173,7 +179,8 @@ int handleDsl(const QStringList& args) {
         registry.loadAll(dataRoot);
         const nm::Graph graph = nm::compileGraph(src, registry);
         nm::Backend::GlInfo glInfo;
-        const QImage image = renderGraph(graph, dataRoot, size, time, frames, meshPath, externalTextures, &glInfo);
+        const QImage image = renderGraph(graph, dataRoot, size, time, frames, meshPath, externalTextures,
+                                         audioStatePath, midiStatePath, &glInfo);
         if (!nm::savePng(image, outPath)) {
             throw std::runtime_error("failed to write PNG");
         }

@@ -58,6 +58,11 @@ fi
 MESH="$ROOT/parity/programs/$NAME.obj"
 MESH_ARGS=()
 [ -f "$MESH" ] && MESH_ARGS=(--mesh "$MESH")
+# Optional recorded signal inputs: sidecar audio/MIDI JSON fixtures (fed identically
+# to the golden harness and nm-render).
+SIGNAL_ARGS=()
+[ -f "$ROOT/parity/programs/$NAME.audio.json" ] && SIGNAL_ARGS+=(--audio-state "$ROOT/parity/programs/$NAME.audio.json")
+[ -f "$ROOT/parity/programs/$NAME.midi.json" ] && SIGNAL_ARGS+=(--midi-state "$ROOT/parity/programs/$NAME.midi.json")
 # Host pixels the reference sampled for each external texture id
 # (<name>.<texId>.png, written by the golden minter).
 EXTERNAL_ARGS=()
@@ -92,7 +97,7 @@ fi
 if [ "${SKIP_RENDER:-0}" != "1" ]; then
 	rm -f "$CAND"
 	set +e
-	render_log=$(NOISEMAKER_QT_DATA_ROOT="$DATA_ROOT" "$NM_RENDER" --graph "$GRAPH" --size "${SIZE}x${SIZE}" --time "$TIME" --frames 8 --out "$CAND" ${MESH_ARGS[@]+"${MESH_ARGS[@]}"} ${EXTERNAL_ARGS[@]+"${EXTERNAL_ARGS[@]}"} 2>&1)
+	render_log=$(NOISEMAKER_QT_DATA_ROOT="$DATA_ROOT" "$NM_RENDER" --graph "$GRAPH" --size "${SIZE}x${SIZE}" --time "$TIME" --frames 8 --out "$CAND" ${MESH_ARGS[@]+"${MESH_ARGS[@]}"} ${SIGNAL_ARGS[@]+"${SIGNAL_ARGS[@]}"} ${EXTERNAL_ARGS[@]+"${EXTERNAL_ARGS[@]}"} 2>&1)
 	render_rc=$?
 	set -e
 	printf '%s\n' "$render_log" | grep -E "RENDERED|GLINFO|ERROR|unimplemented|shader |missing|error" || true

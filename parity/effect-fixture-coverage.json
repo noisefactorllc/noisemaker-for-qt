@@ -8,9 +8,9 @@
   "effects_with_no_fixture": [],
   "authority_backed_exclusions": [],
   "headless_signal_input_scope": {
-    "roll.dsl": "empty MIDI note grid",
-    "scope.dsl": "silent audio waveform",
-    "spectrum.dsl": "silent audio spectrum"
+    "roll.dsl": "recorded MIDI notes and clock (roll.midi.json)",
+    "scope.dsl": "recorded audio waveform (scope.audio.json)",
+    "spectrum.dsl": "recorded audio spectrum (spectrum.audio.json)"
   },
   "effect_to_fixtures": {
     "classicNoisedeck.bitEffects": [

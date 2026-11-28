@@ -295,6 +295,62 @@ async function applyMeshPlan (page, plan) {
   return results
 }
 
+// ---- Signal inputs (synth/roll, synth/scope, synth/spectrum) --------------
+// Optional sidecar fixtures (<name>.audio.json, <name>.midi.json) beside the
+// DSL supply deterministic recorded audio waveform/spectrum and MIDI notes +
+// clock through the reference engine's own AudioState / MidiState path,
+// matching nm-render --audio-state / --midi-state. When a fixture has no
+// sidecar, clear both states on the pipeline so an earlier fixture in the
+// same browser session never leaks into a later one.
+// Keep this block identical in export-and-render.mjs and batch-golden.mjs.
+function signalPlan (dslPath) {
+  const audioPath = dslPath.replace(/\.dsl$/, '.audio.json')
+  const midiPath = dslPath.replace(/\.dsl$/, '.midi.json')
+  const audio = existsSync(audioPath) ? JSON.parse(readFileSync(audioPath, 'utf8')) : null
+  const midi = existsSync(midiPath) ? JSON.parse(readFileSync(midiPath, 'utf8')) : null
+  if (!audio && !midi) return null
+  return { audio, midi }
+}
+
+async function applySignalPlan (page, signals) {
+  await page.evaluate(async (plan) => {
+    const p = window.__noisemakerRenderingPipeline
+    const r = window.__noisemakerCanvasRenderer
+    if (!p) throw new Error('no rendering pipeline for signal fixture')
+    if (!plan) {
+      if (typeof p.setAudioState === 'function') p.setAudioState(null)
+      if (typeof p.setMidiState === 'function') p.setMidiState(null)
+      return
+    }
+    const base = new URL((r?._basePath || '../../shaders').replace(/\/?$/, '/'), location.href)
+    const { AudioState, MidiState } = await import(new URL('src/runtime/external-input.js', base).href)
+    if (plan.audio) {
+      const audio = new AudioState()
+      if (Array.isArray(plan.audio.waveform)) audio.waveform.set(plan.audio.waveform)
+      if (Array.isArray(plan.audio.spectrum)) audio.spectrum.set(plan.audio.spectrum)
+      p.setAudioState(audio)
+    } else if (typeof p.setAudioState === 'function') {
+      p.setAudioState(null)
+    }
+    if (plan.midi) {
+      const midi = new MidiState()
+      for (const note of plan.midi.notes || []) {
+        const ch = Math.max(1, Math.min(16, note.channel | 0))
+        const key = Math.max(0, Math.min(127, note.key | 0))
+        const vel = Math.max(1, Math.min(127, note.velocity | 0))
+        midi.handleMessage(new Uint8Array([0x90 | (ch - 1), key, vel]))
+      }
+      const clocks = Math.max(0, plan.midi.clockCount | 0)
+      for (let i = 0; i < clocks; i++) {
+        midi.handleMessage(new Uint8Array([0xF8]))
+      }
+      p.setMidiState(midi)
+    } else if (typeof p.setMidiState === 'function') {
+      p.setMidiState(null)
+    }
+  }, signals)
+}
+
 // Mints ONE program's golden on an already-set-up `page`. Verbatim copy of
 // export-and-render.mjs's own runSeconds===0 body (resize/pin, o0-size poll,
 // round-3 state-respawn clear, 8-frame render, capture) plus its own
@@ -318,7 +374,7 @@ async function applyMeshPlan (page, plan) {
 // That golden was byte-identical to a mint of the default program).
 // The wait now requires graph.source === the trimmed DSL (the demo compiles
 // `editor.value.trim()`) and !isCompiling, with the arguments in order.
-async function mintOne (page, globals, opts, dsl, graph, programName, meshes) {
+async function mintOne (page, globals, opts, dsl, graph, programName, meshes, signals) {
   const expectedPassCount = graph.passes?.length
   // Pause and size the demo BEFORE loading the DSL, as
   // export-and-render.mjs does: a resize restarts asyncInit overlays with the
@@ -546,6 +602,8 @@ async function mintOne (page, globals, opts, dsl, graph, programName, meshes) {
     process.stderr.write(`[batch-golden] WARNING: state-respawn clear reported: ${cleared.error}\n`)
   }
 
+  await applySignalPlan(page, signals)
+
   await page.evaluate(({ time, frames }) => {
     if (window.__noisemakerSetPausedTime) window.__noisemakerSetPausedTime(time)
     const p = window.__noisemakerRenderingPipeline
@@ -685,6 +743,7 @@ async function main () {
           writeFileSync(graphPath, JSON.stringify(graph, null, 2) + '\n')
 
           const meshes = await meshPlan(graph, dslPath)
+          const signals = signalPlan(dslPath)
           // Drop external textures and asyncInit overlays saved by an earlier
           // mint of this program.
           for (const file of readdirSync(opts.outDir)) {
@@ -696,7 +755,8 @@ async function main () {
             }
           }
           // Headed Chromium can leave MIDI or microphone permission prompts
-          // pending. These signal fixtures intentionally use empty input.
+          // pending. Deny live device prompts; recorded fixtures inject state
+          // directly via applySignalPlan.
           const signalPermission = programName === 'roll' ? 'midi'
             : (programName === 'scope' || programName === 'spectrum') ? 'microphone' : null
           if (signalPermission) {
@@ -707,7 +767,7 @@ async function main () {
           }
           let pngBuffer
           try {
-            pngBuffer = await mintOne(page, globals, opts, dsl, graph, programName, meshes)
+            pngBuffer = await mintOne(page, globals, opts, dsl, graph, programName, meshes, signals)
           } finally {
             if (signalPermission) await page.context().clearPermissions()
           }

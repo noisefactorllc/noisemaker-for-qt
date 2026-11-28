@@ -124,6 +124,7 @@ int main(int argc, char** argv) {
         QStringLiteral("--time"),        QStringLiteral("--frames"),       QStringLiteral("--dump-tokens"),
         QStringLiteral("--dump-ast"),    QStringLiteral("--dump-validated"), QStringLiteral("--dump-graph"),
         QStringLiteral("--mesh"),        QStringLiteral("--help"),         QStringLiteral("--external-texture"),
+        QStringLiteral("--audio-state"), QStringLiteral("--midi-state"),
     };
 
     const Result help = run(nmRender, {QStringLiteral("--help")});
@@ -369,6 +370,38 @@ int main(int argc, char** argv) {
             }
             check(glinfo.hasMatch(), "the GLINFO record names vendor, renderer, version and GLSL");
         }
+
+        // Recorded audio/MIDI signal fixture flags (--audio-state, --midi-state).
+        const auto writeFile = [](const QString& path, const QByteArray& bytes) {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        const QString scopeDsl = scratch.path() + QStringLiteral("/scope.dsl");
+        const QString badJson = scratch.path() + QStringLiteral("/bad-signal.json");
+        const QString audioJson = scratch.path() + QStringLiteral("/scope.audio.json");
+        QJsonArray wave;
+        for (int i = 0; i < 128; ++i) wave.append(i % 2 == 0 ? 0.85 : 0.15);
+        const bool wroteSignalFixtures =
+            writeFile(scopeDsl, "search synth\nscope(thickness: 3).write(o0)\nrender(o0)\n")
+            && writeFile(badJson, "{not json")
+            && writeFile(audioJson, QJsonDocument(QJsonObject{{QStringLiteral("waveform"), wave}}).toJson());
+        const QString scopeOut = scratch.path() + QStringLiteral("/scope.png");
+        const Result goodAudio = runIn(
+            nmRender,
+            {QStringLiteral("--dsl"), scopeDsl, QStringLiteral("--size"), QStringLiteral("32x32"),
+             QStringLiteral("--time"), QStringLiteral("0.25"), QStringLiteral("--frames"), QStringLiteral("2"),
+             QStringLiteral("--audio-state"), audioJson, QStringLiteral("--out"), scopeOut},
+            scratch.path(), sourceDataRoot);
+        check(wroteSignalFixtures && goodAudio.exitCode == 0 && QFileInfo::exists(scopeOut),
+              "--dsl --audio-state renders with a valid recorded audio fixture");
+        const Result badAudio = runIn(
+            nmRender,
+            {QStringLiteral("--dsl"), scopeDsl, QStringLiteral("--size"), QStringLiteral("32x32"),
+             QStringLiteral("--audio-state"), badJson, QStringLiteral("--out"),
+             scratch.path() + QStringLiteral("/bad-audio.png")},
+            scratch.path(), sourceDataRoot);
+        check(badAudio.exitCode == 1 && badAudio.err.contains(QStringLiteral("invalid audio state fixture")),
+              "malformed --audio-state fixture fails with exit 1");
     }
 
     std::printf("%s (%d failure%s)\n", g_failures == 0 ? "ALL PASS" : "FAILED", g_failures,

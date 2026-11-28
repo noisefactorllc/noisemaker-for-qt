@@ -448,6 +448,9 @@ if [ "${SKIP_RENDER:-0}" != "1" ]; then
 				rm -f "$cand"
 				mesh_args=()
 				[ -f "$ROOT/parity/programs/$name.obj" ] && mesh_args=(--mesh "$ROOT/parity/programs/$name.obj")
+				signal_args=()
+				[ -f "$ROOT/parity/programs/$name.audio.json" ] && signal_args+=(--audio-state "$ROOT/parity/programs/$name.audio.json")
+				[ -f "$ROOT/parity/programs/$name.midi.json" ] && signal_args+=(--midi-state "$ROOT/parity/programs/$name.midi.json")
 				# The host pixels the reference sampled (<name>.<texId>.png), as run.sh passes them.
 				external_args=()
 				for texture in "$ROOT/parity/out/$name".*_step_*.png; do
@@ -469,7 +472,7 @@ if [ "${SKIP_RENDER:-0}" != "1" ]; then
 						external_args+=(--external-texture "$texture_id=$texture")
 					done
 				fi
-				render_log=$("$NM_RENDER" --dsl "$dsl" --size "${SIZE}x${SIZE}" --time "$TIME" --frames "$FRAMES" --out "$cand" ${mesh_args[@]+"${mesh_args[@]}"} ${external_args[@]+"${external_args[@]}"} 2>&1)
+				render_log=$("$NM_RENDER" --dsl "$dsl" --size "${SIZE}x${SIZE}" --time "$TIME" --frames "$FRAMES" --out "$cand" ${mesh_args[@]+"${mesh_args[@]}"} ${signal_args[@]+"${signal_args[@]}"} ${external_args[@]+"${external_args[@]}"} 2>&1)
 				rc=$?
 				printf '%s\n' "$render_log" | grep -E "RENDERED|GLINFO|ERROR|unimplemented|shader |missing|error" || true
 				[ "$rc" -eq 0 ] || { echo "[sweep] live-DSL render FAILED for $name (exit $rc)"; print_render_failure "$render_log"; batch_rc=1; }

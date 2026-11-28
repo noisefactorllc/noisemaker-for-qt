@@ -203,7 +203,7 @@ runtime (`nm::updateTextTextures`, `runtime/text_texture.h`) the way the referen
 draws it. Capture itself (camera, microphone, MIDI devices) stays in the host; the export kit
 feeds images, WAV files and MIDI files. `meshLoader` meshes come from the host as OBJ files or
 text (`nm::Backend::loadOBJFromFile`, `loadOBJFromString`); nm-render loads the reference demo
-host's default built-in mesh. The parity harness exercises the no-input fallbacks and the mesh
+host's default built-in mesh. The parity harness exercises recorded MIDI and audio signal fixtures (`roll.midi.json`, `scope.audio.json`, `spectrum.audio.json`) and the mesh
 inputs. DSL control flow fails at expansion, as it does in the reference. 3D volume effects follow the DEFER/cubemap harness posture of the TouchDesigner port.
 
 ## Repo layout

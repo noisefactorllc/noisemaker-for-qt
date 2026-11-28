@@ -9,6 +9,7 @@
 #include "flag_hooks.h"
 #include "frame_args.h"
 #include "host_meshes.h"
+#include "host_signals.h"
 #include "host_textures.h"
 
 #include "../../noisemaker/runtime/backend.h"
@@ -56,18 +57,18 @@ const char* const kUsage =
     "\n"
     "Render modes (write PNG files):\n"
     "  --dsl FILE --size WxH --out PNG [--time T] [--frames N] [--mesh OBJ]\n"
-    "        [--external-texture ID=PNG]...\n"
+    "        [--external-texture ID=PNG]... [--audio-state JSON] [--midi-state JSON]\n"
     "      Compile a DSL program and render it N times at normalized loop time T,\n"
     "      0 <= T < 1 (defaults: T 0, N 1). Feedback effects need N > 1.\n"
     "  --graph FILE --size WxH --out PNG [--time T] [--frames N] [--mesh OBJ]\n"
-    "        [--external-texture ID=PNG]...\n"
+    "        [--external-texture ID=PNG]... [--audio-state JSON] [--midi-state JSON]\n"
     "      Render an exported graph JSON the same way.\n"
     "  --graph FILE --size WxH --samples TOTAL:EVERY --out PNG [--mesh OBJ]\n"
     "      Step TOTAL frames 1/60 s apart. Every EVERY frames, write PNG with .tS\n"
     "      before its extension, S being the elapsed whole seconds (out.t5.png).\n"
     "  --batch-manifest FILE\n"
-    "      Render each {graph, size, out, time, frames, mesh, externalTextures}\n"
-    "      object of a JSON array (externalTextures maps ID to PNG).\n"
+    "      Render each {graph, size, out, time, frames, mesh, externalTextures,\n"
+    "      audioState, midiState} object of a JSON array (externalTextures maps ID to PNG).\n"
     "\n"
     "  --mesh OBJ  Load an OBJ file as mesh0 for meshLoader(), replacing the\n"
     "              default built-in mesh.\n"
@@ -75,6 +76,8 @@ const char* const kUsage =
     "              samples (for example textTex_step_1), top row first. Repeatable.\n"
     "              An asyncInit overlay id (node_1_overlayTex) replaces the overlay\n"
     "              the renderer would trace.\n"
+    "  --audio-state JSON  Load a recorded audio waveform/spectrum JSON fixture.\n"
+    "  --midi-state JSON   Load a recorded MIDI notes/clock JSON fixture.\n"
     "\n"
     "Compiler dumps (JSON on standard output, for the parity gates):\n"
     "  --dump-tokens FILE  --dump-ast FILE  --dump-validated FILE  --dump-graph FILE\n"
@@ -91,6 +94,7 @@ const QStringList kKnownFlags = {
     QStringLiteral("--time"),         QStringLiteral("--frames"),     QStringLiteral("--dump-tokens"),
     QStringLiteral("--dump-ast"),     QStringLiteral("--dump-validated"), QStringLiteral("--dump-graph"),
     QStringLiteral("--mesh"),         QStringLiteral("--help"),       QStringLiteral("--external-texture"),
+    QStringLiteral("--audio-state"),  QStringLiteral("--midi-state"),
 };
 
 int usageError(const QString& message) {
@@ -146,11 +150,14 @@ nm::Graph loadGraphFile(const QString& path) {
 // Records the context's GL implementation strings in *glInfo (GAP-048), when
 // the caller passes a target.
 QImage renderGraph(const nm::Graph& graph, QSize size, double time, int frames, const QString& meshPath,
-                   const nm::HostTextures& externalTextures, nm::Backend::GlInfo* glInfo = nullptr) {
+                   const nm::HostTextures& externalTextures, const QString& audioStatePath,
+                   const QString& midiStatePath, nm::Backend::GlInfo* glInfo = nullptr) {
     nm::Backend backend;
     backend.setup(nullptr, nm::resolveDataRoot(), size);
     nm::loadHostMeshes(backend, graph, meshPath);
     nm::loadHostTextures(backend, graph, externalTextures);
+    nm::loadHostAudio(backend, audioStatePath);
+    nm::loadHostMidi(backend, midiStatePath);
     for (int i = 0; i < frames; ++i) {
         backend.render(graph, time);
     }
@@ -165,6 +172,8 @@ int runSingleGraph(const QStringList& args) {
     const QString framesText = findValue(args, QStringLiteral("--frames"));
     const QString outPath = findValue(args, QStringLiteral("--out"));
     const QString meshPath = findValue(args, QStringLiteral("--mesh"));
+    const QString audioStatePath = findValue(args, QStringLiteral("--audio-state"));
+    const QString midiStatePath = findValue(args, QStringLiteral("--midi-state"));
 
     if (graphPath.isEmpty() || sizeText.isEmpty() || outPath.isEmpty()) {
         std::fprintf(stderr, "ERROR: --graph, --size, and --out are required\n");
@@ -198,7 +207,8 @@ int runSingleGraph(const QStringList& args) {
 
     try {
         const nm::Graph graph = loadGraphFile(graphPath);
-        const QImage image = renderGraph(graph, size, time, frames, meshPath, externalTextures, &g_lastGlInfo);
+        const QImage image = renderGraph(graph, size, time, frames, meshPath, externalTextures,
+                                         audioStatePath, midiStatePath, &g_lastGlInfo);
         if (!nm::savePng(image, outPath)) {
             throw std::runtime_error("failed to write PNG");
         }
@@ -239,6 +249,8 @@ int runBatchManifest(const QString& manifestPath) {
         const QString outPath = item.value(QStringLiteral("out")).toString();
         const QString sizeText = item.value(QStringLiteral("size")).toString();
         const QString meshPath = item.value(QStringLiteral("mesh")).toString();
+        const QString audioStatePath = item.value(QStringLiteral("audioState")).toString();
+        const QString midiStatePath = item.value(QStringLiteral("midiState")).toString();
         const QString outLabel = outPath.isEmpty() ? QStringLiteral("<unknown>") : outPath;
 
         try {
@@ -265,7 +277,8 @@ int runBatchManifest(const QString& manifestPath) {
             }
 
             const nm::Graph graph = loadGraphFile(graphPath);
-            const QImage image = renderGraph(graph, size, time, frames, meshPath, externalTextures, &g_lastGlInfo);
+            const QImage image = renderGraph(graph, size, time, frames, meshPath, externalTextures,
+                                             audioStatePath, midiStatePath, &g_lastGlInfo);
             if (!nm::savePng(image, outPath)) {
                 throw std::runtime_error("failed to write PNG");
             }

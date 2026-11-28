@@ -2159,5 +2159,100 @@ class HarnessContractTests(unittest.TestCase):
                 remove_fixture_tree(self.tmp)
                 self.tmp.mkdir()
 
+    def test_signal_sidecar_fixtures_are_forwarded_by_manifest_runner_and_live_dsl(self):
+        parity = self.tmp / "parity"
+        (parity / "programs").mkdir(parents=True)
+        (parity / "out").mkdir()
+        (parity / ".venv" / "bin").mkdir(parents=True)
+        for helper in ("make-batch-manifest.py", "run.sh", "sweep.sh", "write-ledger.py"):
+            shutil.copy2(REPO / "parity" / helper, parity / helper)
+        (parity / "programs" / "scope.dsl").write_text("search synth\nscope().write(o0)\nrender(o0)\n")
+        (parity / "programs" / "scope.audio.json").write_text('{"waveform":[0.5],"spectrum":[0.5]}\n')
+        (parity / "programs" / "roll.dsl").write_text("search synth\nroll().write(o0)\nrender(o0)\n")
+        (parity / "programs" / "roll.midi.json").write_text('{"clockCount":12,"notes":[{"channel":1,"key":60,"velocity":100}]}\n')
+        for name in ("scope", "roll"):
+            (parity / "out" / f"{name}.graph.json").write_text("{}")
+            (parity / "out" / f"{name}.golden.png").touch()
+
+        names_file = self.tmp / "names.txt"
+        names_file.write_text("scope\nroll\n")
+        manifest_path = self.tmp / "batch.json"
+        res = subprocess.run([
+            "python3", str(parity / "make-batch-manifest.py"), "--root", str(self.tmp),
+            "--output", str(manifest_path), "--names-file", str(names_file),
+        ], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        entries = {e["out"].rsplit("/", 1)[-1]: e for e in json.loads(manifest_path.read_text())}
+        self.assertEqual(entries["scope.candidate.png"].get("audioState"), str(parity / "programs" / "scope.audio.json"))
+        self.assertNotIn("midiState", entries["scope.candidate.png"])
+        self.assertEqual(entries["roll.candidate.png"].get("midiState"), str(parity / "programs" / "roll.midi.json"))
+        self.assertNotIn("audioState", entries["roll.candidate.png"])
+
+        (parity / "compare.py").write_text("# comparator stub\n")
+        python = parity / ".venv" / "bin" / "python"
+        python.write_text("#!/usr/bin/env bash\necho '[PASS] synthetic'\n")
+        python.chmod(0o755)
+        args_file = self.tmp / "runner-args.txt"
+        renderer = self.tmp / "fake-nm-render-signals"
+        renderer.write_text(
+            "#!/usr/bin/env bash\n"
+            f"printf '%s\\n' \"$@\" > '{shell_path(args_file)}'\n"
+            "while [ $# -gt 0 ]; do [ \"$1\" = --out ] && touch \"$2\"; shift; done\n"
+        )
+        renderer.chmod(0o755)
+        run_res = subprocess.run(
+            [shell_bash(), shell_path(parity / "run.sh"), "scope"],
+            env={**os.environ, "NM_RENDER": shell_path(renderer)},
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(run_res.returncode, 0, run_res.stdout + run_res.stderr)
+        args = args_file.read_text().splitlines()
+        self.assertIn("--audio-state", args)
+        self.assertEqual(args[args.index("--audio-state") + 1], shell_path(parity / "programs" / "scope.audio.json"))
+
+        run_midi = subprocess.run(
+            [shell_bash(), shell_path(parity / "run.sh"), "roll"],
+            env={**os.environ, "NM_RENDER": shell_path(renderer)},
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(run_midi.returncode, 0, run_midi.stdout + run_midi.stderr)
+        midi_args = args_file.read_text().splitlines()
+        self.assertIn("--midi-state", midi_args)
+        self.assertEqual(midi_args[midi_args.index("--midi-state") + 1], shell_path(parity / "programs" / "roll.midi.json"))
+
+        launches = self.tmp / "live-launches"
+        live_runner = parity / "run.sh"
+        live_runner.write_text(
+            "#!/usr/bin/env bash\n"
+            "name=$1\n"
+            "printf '%s\\n' \"{\\\"name\\\":\\\"$name\\\",\\\"passed\\\":true,\\\"max_abs_diff\\\":0,\\\"mean_abs_diff\\\":0,\\\"ssim\\\":1,\\\"tolerance\\\":$2,\\\"ssim_min\\\":$3}\" > \"$(dirname \"$0\")/out/$name.report.json\"\n"
+            "echo \"[PASS] $name: synthetic live-DSL candidate\"\n"
+        )
+        live_runner.chmod(0o755)
+        live_renderer = self.tmp / "fake-nm-render-live-signals"
+        live_renderer.write_text(
+            "#!/usr/bin/env bash\n"
+            f"echo \"$*\" >> '{shell_path(launches)}'\n"
+            "while [ $# -gt 0 ]; do [ \"$1\" = --out ] && touch \"$2\"; shift; done\n"
+        )
+        live_renderer.chmod(0o755)
+        sweep_res = subprocess.run(
+            [shell_bash(), shell_path(parity / "sweep.sh")],
+            env={**os.environ, "NM_RENDER": shell_path(live_renderer), "SKIP_GOLDEN": "1", "NM_LIVE_DSL": "1"},
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(sweep_res.returncode, 0, sweep_res.stdout + sweep_res.stderr)
+        lines = launches.read_text().splitlines()
+        scope_line = [line for line in lines if "scope.dsl" in line]
+        roll_line = [line for line in lines if "roll.dsl" in line]
+        self.assertEqual(len(scope_line), 1, lines)
+        self.assertEqual(len(roll_line), 1, lines)
+        self.assertIn(f"--audio-state {shell_path(parity / 'programs' / 'scope.audio.json')}", scope_line[0])
+        self.assertIn(f"--midi-state {shell_path(parity / 'programs' / 'roll.midi.json')}", roll_line[0])
+
+
 if __name__ == "__main__":
     unittest.main()
