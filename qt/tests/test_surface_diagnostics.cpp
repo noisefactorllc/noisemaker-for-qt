@@ -240,6 +240,66 @@ int main() {
               "a sink without a collector leaves the resolution unchanged");
     }
 
+    // -- resolvePassViewport: the reference pipeline.js resolvePassViewport
+    //    resolution contract (a3d53a4d / 96f336c6)
+    {
+        const QJsonObject uniforms{{QStringLiteral("volumeSize"), 8}};
+
+        // Absent / non-object spec: no authored viewport.
+        check(!nm::resolvePassViewport(QJsonValue(QJsonValue::Undefined), uniforms, QSize(320, 240)).has_value(),
+              "an undefined viewport spec resolves to nothing");
+        check(!nm::resolvePassViewport(QJsonValue(QJsonValue::Null), uniforms, QSize(320, 240)).has_value(),
+              "a null viewport spec resolves to nothing");
+
+        // Legacy contract: an already-numeric x/y/w/h box passes through unchanged.
+        const QJsonObject numeric{{"x", 10}, {"y", 20}, {"w", 64}, {"h", 32}};
+        std::optional<nm::ViewportBox> numericBox =
+            nm::resolvePassViewport(QJsonValue(numeric), uniforms, QSize(320, 240));
+        check(numericBox.has_value() && numericBox->x == 10 && numericBox->y == 20 && numericBox->w == 64
+                  && numericBox->h == 32,
+              "a numeric viewport box passes through unchanged");
+
+        // Omitted origins coalesce to 0 with min: 0 (reference 96f336c6); a
+        // zero origin stays 0 instead of clamping to 1.
+        const QJsonObject sizeOnly{{"width", 64}, {"height", 32}};
+        std::optional<nm::ViewportBox> sizeOnlyBox =
+            nm::resolvePassViewport(QJsonValue(sizeOnly), uniforms, QSize(320, 240));
+        check(sizeOnlyBox.has_value() && sizeOnlyBox->x == 0 && sizeOnlyBox->y == 0 && sizeOnlyBox->w == 64
+                  && sizeOnlyBox->h == 32,
+              "omitted origins resolve to 0, w/h resolve against the screen size");
+        const QJsonObject zeroOrigin{{"x", 0}, {"y", 0}, {"width", 64}, {"height", 32}};
+        std::optional<nm::ViewportBox> zeroBox =
+            nm::resolvePassViewport(QJsonValue(zeroOrigin), uniforms, QSize(320, 240));
+        check(zeroBox.has_value() && zeroBox->x == 0 && zeroBox->y == 0,
+              "a zero origin stays 0 instead of clamping to 1");
+
+        // w/height aliases are equivalent to w/h.
+        const QJsonObject aliases{{"w", 32}, {"height", 16}};
+        std::optional<nm::ViewportBox> aliasBox =
+            nm::resolvePassViewport(QJsonValue(aliases), uniforms, QSize(320, 240));
+        check(aliasBox.has_value() && aliasBox->w == 32 && aliasBox->h == 16 && aliasBox->x == 0,
+              "the w/width and h/height aliases resolve identically");
+
+        // Unspecified w/h default to the screen size.
+        std::optional<nm::ViewportBox> originOnlyBox =
+            nm::resolvePassViewport(QJsonValue(QJsonObject{{"x", 5}, {"y", 6}}), uniforms, QSize(320, 240));
+        check(originOnlyBox.has_value() && originOnlyBox->w == 320 && originOnlyBox->h == 240,
+              "an origin-only viewport defaults w/h to the screen size");
+
+        // Dimension forms: percent strings and param specs resolve against
+        // their screen dimension; a param spec tracks the uniform value.
+        const QJsonObject percent{{"x", "50%"}, {"width", "50%"}};
+        std::optional<nm::ViewportBox> percentBox =
+            nm::resolvePassViewport(QJsonValue(percent), uniforms, QSize(320, 240));
+        check(percentBox.has_value() && percentBox->x == 160 && percentBox->w == 160,
+              "percent forms resolve against their screen dimension");
+        const QJsonObject param{{"width", QJsonObject{{"param", "volumeSize"}, {"multiply", 2}}}};
+        std::optional<nm::ViewportBox> paramBox =
+            nm::resolvePassViewport(QJsonValue(param), uniforms, QSize(320, 240));
+        check(paramBox.has_value() && paramBox->w == 16 && paramBox->x == 0,
+              "param-driven widths track the uniform value");
+    }
+
     capture->uninstall();
 
     if (g_failures == 0) {

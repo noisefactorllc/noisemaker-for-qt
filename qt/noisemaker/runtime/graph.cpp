@@ -87,6 +87,8 @@ Pass parsePass(const QJsonValue& value, int index) {
     pass.countUniform = obj.value(QStringLiteral("countUniform"));
     pass.blend = obj.value(QStringLiteral("blend"));
     pass.conditions = obj.value(QStringLiteral("conditions"));
+    pass.clear = obj.value(QStringLiteral("clear"));
+    pass.viewport = obj.value(QStringLiteral("viewport"));
     const QJsonValue stepIndex = obj.value(QStringLiteral("stepIndex"));
     if (stepIndex.isDouble()) {
         pass.stepIndex = stepIndex.toInt();

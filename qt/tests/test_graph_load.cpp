@@ -112,6 +112,8 @@ int main() {
               "pass[0].uniforms parsed (array)");
         check(effectPass.countUniform.toString() == QStringLiteral("mode"), "pass[0].countUniform parsed");
         check(effectPass.defines.isEmpty(), "pass[0].defines is empty");
+        check(effectPass.clear.isUndefined(), "pass[0].clear defaults undefined");
+        check(effectPass.viewport.isUndefined(), "pass[0].viewport defaults undefined");
 
         const nm::Pass& blitPass = graph.passes.at(1);
         check(blitPass.passType == QStringLiteral("blit"), "pass[1].passType == blit");
@@ -225,6 +227,30 @@ int main() {
             threw = true;
         }
         check(threw, "a pass missing a required field throws std::runtime_error");
+    }
+
+    // Pass-field passthrough: clear and viewport parse when present
+    // (reference 26a49581 / a3d53a4d expansion passthrough).
+    {
+        const nm::Graph graph = nm::Graph::fromJson(QByteArrayLiteral(
+            R"({"id":"g","source":"","renderSurface":"o0","passes":[{)"
+            R"("id":"p0","passType":"effect","func":"clear","progName":"clear","program":"node_0_clear",)"
+            R"("outputs":{"color":"node_0_out"},"clear":true,"viewport":{"width":64,"height":32}},)"
+            R"({"id":"p1","passType":"effect","func":"solid","progName":"solid","program":"node_1_solid",)"
+            R"("outputs":{"color":"node_1_out"},"clear":false,"viewport":{"x":0,"y":0,"w":16,"h":16}}],)"
+            R"("textures":{"node_0_out":{"width":"screen","height":"screen"},)"
+            R"("node_1_out":{"width":"screen","height":"screen"}}})"));
+
+        check(graph.passes.size() == 2, "the clear/viewport graph has 2 passes");
+        check(graph.passes.at(0).clear.isBool() && graph.passes.at(0).clear.toBool(),
+              "pass clear:true parses as a bool");
+        check(graph.passes.at(0).viewport.isObject()
+                  && graph.passes.at(0).viewport.toObject().value(QStringLiteral("width")).toDouble() == 64,
+              "a viewport spec object parses");
+        check(graph.passes.at(1).clear.isBool() && !graph.passes.at(1).clear.toBool(),
+              "pass clear:false parses as a bool");
+        check(graph.passes.at(1).viewport.toObject().value(QStringLiteral("w")).toDouble() == 16,
+              "a numeric viewport box parses");
     }
 
     if (g_failures == 0) {

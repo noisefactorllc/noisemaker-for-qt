@@ -403,6 +403,12 @@ private:
     QByteArray loadEffectSource(const Pass& pass) const;
     QByteArray loadVertexSource(const Pass& pass) const;
     void executePass(const Graph& graph, const Pass& pass);
+    // reference pipeline.js resolvePassViewport: resolves an authored pass
+    // `viewport` spec to x/y/w/h numbers against the pass's uniform context.
+    // Returns nothing when the pass declares no object viewport (the backend
+    // then keeps its output-surface viewport), and passes an already-numeric
+    // x/y/w/h box through unchanged (the legacy manual-graph contract).
+    std::optional<ViewportBox> resolvePassViewport(const Pass& pass) const;
     void bindTextures(const Graph& graph, const CompiledProgram& program, const Pass& pass);
     void bindUniforms(const CompiledProgram& program, const Pass& pass);
     void bindUniformBlock(const CompiledProgram& program, const Pass& pass);

@@ -6,6 +6,8 @@
 #include <QSize>
 #include <QString>
 
+#include <optional>
+
 #include "graph.h"
 #include "diagnostics.h"
 
@@ -52,8 +54,30 @@ struct GpuSurface {
 // validator-accepted 'input'/'resolution' keywords are recognized forms,
 // resolved like "screen"/"auto" with no diagnostic; an absent/null spec
 // is a default, not an unknown form, and records nothing).
+//
+// `min` (optional, default 1): the Math.max floor applied to every numeric
+// resolution. Reference a3d53a4d adds a `{ min }` options argument — pass
+// viewports resolve their x/y origins with min: 0 so an omitted or zero
+// origin resolves to 0 instead of clamping to 1 (upstream 96f336c6).
 int resolveDimension(const QJsonValue& spec, int screenSize, const QJsonObject& mergedUniforms = QJsonObject(),
-                     DiagnosticSink* sink = nullptr);
+                     DiagnosticSink* sink = nullptr, int min = 1);
+
+// reference pipeline.js resolvePassViewport: resolves an authored pass
+// `viewport` spec to x/y/w/h numbers against a uniform context. An already-
+// numeric x/y/w/h box passes through unchanged (the legacy manual-graph
+// contract); omitted and null origins coalesce to 0 and resolve with min: 0
+// (reference 96f336c6) so a zero origin stays 0 instead of clamping to 1;
+// w/h default to the screen dimension, and w/width (h/height) aliases are
+// equivalent. Nothing (std::nullopt) when the spec is absent or not an
+// object — the caller keeps its output-surface viewport.
+struct ViewportBox {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+};
+std::optional<ViewportBox> resolvePassViewport(const QJsonValue& viewportSpec, const QJsonObject& mergedUniforms,
+                                               QSize screenSize);
 
 // Owns the live texId -> GpuSurface registry for one Backend. Creates
 // textures lazily on first reference, sized/formatted per

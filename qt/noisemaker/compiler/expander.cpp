@@ -1152,6 +1152,14 @@ private:
             pass.workgroups = passDef.value(QStringLiteral("workgroups"));
             pass.storageBuffers = passDef.value(QStringLiteral("storageBuffers"));
             // Pass-field propagation (reference fa83eeabf): copied verbatim.
+            // `name`/`type` stay queryable metadata (backend shader-kind
+            // dispatch remains source-derived); `viewport` is resolved to
+            // backend x/y/w/h numbers by resolvePassViewport(); `clear`
+            // clears render-pass colour output attachments to transparent
+            // black whenever it is true (reference 26a49581: on both effect
+            // and scene passes, matching WebGPU's colour loadOp);
+            // `samplerTypes` selects per-binding samplers in the WebGPU
+            // backend.
             pass.passName = passDef.value(QStringLiteral("name"));
             pass.passType = passDef.value(QStringLiteral("type"));
             pass.clear = passDef.value(QStringLiteral("clear"));

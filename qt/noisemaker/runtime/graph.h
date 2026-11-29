@@ -68,6 +68,13 @@ struct Pass {
     QJsonValue conditions;   // {runIf?:[{uniform,equals}], skipIf?:[...]} | undefined — evaluated
                               // per frame against the pass's resolved uniforms (reference
                               // pipeline.js shouldSkipPass mirror; see Backend::shouldSkipPass).
+    QJsonValue clear;        // bool | undefined — clears the pass's bound colour attachments
+                              // to transparent black before the draw (reference 26a49581:
+                              // read on both effect and scene passes, matching WebGPU's
+                              // render-pass colour loadOp)
+    QJsonValue viewport;     // object | undefined — authored pass viewport box, resolved to
+                              // x/y/w/h numbers per frame by Backend::resolvePassViewport
+                              // (reference pipeline.js resolvePassViewport / a3d53a4d)
     int stepIndex = -1;      // DSL step (node) index; -1 when the graph omits it (final-chain blit)
     bool inheritsVolumeSize = false; // consumer pass: volumeSize comes from the upstream emitter
     QJsonObject scopedParams; // uniform -> chain/node-scoped uniform name (e.g. zoom -> zoom_chain_0)

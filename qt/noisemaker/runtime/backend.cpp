@@ -2254,6 +2254,16 @@ GpuSurface& Backend::resolveInputSurface(const Graph& graph, const QString& texI
     return m_surfaces->get(graph, texId, m_size, m_mergedUniforms);
 }
 
+std::optional<ViewportBox> Backend::resolvePassViewport(const Pass& pass) const {
+    // reference pipeline.js resolvePassViewport: an authored pass `viewport`
+    // spec resolves to backend x/y/w/h numbers. Resolution happens per frame
+    // against the frame's merged uniform values (the reference resolves
+    // against `pass.uniforms`, which carries the same live values); the
+    // reference's cached `_viewportBox` reuse is an allocation optimization
+    // with no observable difference, so this port re-resolves each call.
+    return nm::resolvePassViewport(pass.viewport, m_mergedUniforms, m_size);
+}
+
 GpuSurface& Backend::resolveOutputSurface(const Graph& graph, const QString& texId) {
     if (texId.startsWith(QStringLiteral("global_"))) {
         const QString bare = texId.mid(7);
@@ -2585,7 +2595,24 @@ void Backend::executePass(const Graph& graph, const Pass& pass) {
     }
 
     m_gl->glBindFramebuffer(GL_FRAMEBUFFER, fboToUse);
-    m_gl->glViewport(0, 0, viewportWidth, viewportHeight);
+    // reference a3d53a4d: honor authored pass viewports for texture-output
+    // and screen passes alike (pipeline-resolved numbers take precedence);
+    // the output surface's dimensions stay the fallback for passes that
+    // declare no viewport, and the screen default for a screen pass.
+    if (const std::optional<ViewportBox> viewport = resolvePassViewport(pass)) {
+        m_gl->glViewport(viewport->x, viewport->y, viewport->w, viewport->h);
+    } else {
+        m_gl->glViewport(0, 0, viewportWidth, viewportHeight);
+    }
+
+    // reference 26a49581: clear bound colour attachments to transparent
+    // black whenever the pass asks for it, on both effect and scene passes
+    // (matching WebGPU's render-pass colour loadOp). Scene-only passes are
+    // outside this port's scope, so the field is read for every pass.
+    if (pass.clear.isBool() && pass.clear.toBool()) {
+        m_gl->glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        m_gl->glClear(GL_COLOR_BUFFER_BIT);
+    }
 
     bindUniforms(program, pass);
     bindUniformBlock(program, pass);

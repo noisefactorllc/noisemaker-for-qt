@@ -128,8 +128,50 @@ double jsNumber(const QJsonValue& value) {
 
 } // namespace
 
+std::optional<ViewportBox> resolvePassViewport(const QJsonValue& viewportSpec, const QJsonObject& mergedUniforms,
+                                               QSize screenSize) {
+    // reference pipeline.js resolvePassViewport: an authored pass `viewport`
+    // spec resolves to backend x/y/w/h numbers.
+    if (!viewportSpec.isObject()) return std::nullopt; // absent or null: no authored viewport
+    const QJsonObject obj = viewportSpec.toObject();
+
+    // Legacy contract: an already-numeric viewport passes through unchanged,
+    // exactly like a manually constructed graph pass.
+    const QJsonValue xSpec = obj.value(QStringLiteral("x"));
+    const QJsonValue ySpec = obj.value(QStringLiteral("y"));
+    const QJsonValue wDirect = obj.value(QStringLiteral("w"));
+    const QJsonValue hDirect = obj.value(QStringLiteral("h"));
+    if (xSpec.isDouble() && ySpec.isDouble() && wDirect.isDouble() && hDirect.isDouble()) {
+        return ViewportBox{static_cast<int>(xSpec.toDouble()), static_cast<int>(ySpec.toDouble()),
+                           static_cast<int>(wDirect.toDouble()), static_cast<int>(hDirect.toDouble())};
+    }
+
+    // Reference 96f336c6: omitted and null origins coalesce to 0 (`spec.x ?? 0`)
+    // and resolve with min: 0, so a zero origin stays 0 instead of clamping to 1.
+    const auto origin = [](const QJsonValue& v) {
+        return (v.isUndefined() || v.isNull()) ? QJsonValue(0) : v;
+    };
+    // `spec.w ?? spec.width`: the direct key wins, its null/absence falls to
+    // the width/height alias.
+    const auto dimension = [](const QJsonValue& a, const QJsonValue& b) {
+        return (a.isUndefined() || a.isNull()) ? b : a;
+    };
+    ViewportBox box;
+    box.x = resolveDimension(origin(xSpec), screenSize.width(), mergedUniforms, nullptr, 0);
+    box.y = resolveDimension(origin(ySpec), screenSize.height(), mergedUniforms, nullptr, 0);
+    const QJsonValue widthSpec = dimension(wDirect, obj.value(QStringLiteral("width")));
+    const QJsonValue heightSpec = dimension(hDirect, obj.value(QStringLiteral("height")));
+    box.w = widthSpec.isUndefined() || widthSpec.isNull()
+        ? screenSize.width()
+        : resolveDimension(widthSpec, screenSize.width(), mergedUniforms);
+    box.h = heightSpec.isUndefined() || heightSpec.isNull()
+        ? screenSize.height()
+        : resolveDimension(heightSpec, screenSize.height(), mergedUniforms);
+    return box;
+}
+
 int resolveDimension(const QJsonValue& spec, int screenSize, const QJsonObject& mergedUniforms,
-                     DiagnosticSink* sink) {
+                     DiagnosticSink* sink, int min) {
     // An absent/null spec is a default, not an unknown form: the
     // reference's guard excludes undefined/null and this port's
     // callers use a null QJsonValue for "no spec" exactly like the
@@ -139,7 +181,7 @@ int resolveDimension(const QJsonValue& spec, int screenSize, const QJsonObject& 
     }
 
     if (spec.isDouble()) {
-        return std::max(1, static_cast<int>(std::floor(spec.toDouble())));
+        return std::max(min, static_cast<int>(std::floor(spec.toDouble())));
     }
 
     if (spec.isString()) {
@@ -157,7 +199,7 @@ int resolveDimension(const QJsonValue& spec, int screenSize, const QJsonObject& 
             bool ok = false;
             const double pct = s.left(s.size() - 1).toDouble(&ok);
             if (ok) {
-                return std::max(1, static_cast<int>(std::floor(screenSize * pct / 100.0)));
+                return std::max(min, static_cast<int>(std::floor(screenSize * pct / 100.0)));
             }
             // A non-numeric percent string does not resolve upstream's
             // parseFloat path to a usable number; this port keeps the
@@ -230,9 +272,9 @@ int resolveDimension(const QJsonValue& spec, int screenSize, const QJsonObject& 
             // screenDivide safeDivisor below): a still-non-finite value here
             // (an authored nonnumeric `default`) cannot reproduce the
             // reference's NaN propagation without undefined behavior in the
-            // double->int cast, so it clamps to the Math.max(1, ...) floor.
+            // double->int cast, so it clamps to the Math.max(min, ...) floor.
             value = std::isfinite(value) ? value : 1.0;
-            return std::max(1, static_cast<int>(std::floor(value)));
+            return std::max(min, static_cast<int>(std::floor(value)));
         }
 
         if (obj.contains(QStringLiteral("screenDivide"))) {
@@ -258,7 +300,7 @@ int resolveDimension(const QJsonValue& spec, int screenSize, const QJsonObject& 
             // default -- gets the same treatment; the reference's own
             // Math.max(1, Math.round(...)) would propagate NaN there).
             const double safeDivisor = (std::isfinite(divisor) && divisor != 0.0) ? divisor : 1.0;
-            return std::max(1, static_cast<int>(std::round(screenSize / safeDivisor)));
+            return std::max(min, static_cast<int>(std::round(screenSize / safeDivisor)));
         }
 
         if (obj.contains(QStringLiteral("scale"))) {
@@ -272,7 +314,7 @@ int resolveDimension(const QJsonValue& spec, int screenSize, const QJsonObject& 
                     computed = std::min(computed, clamp.value(QStringLiteral("max")).toDouble());
                 }
             }
-            return std::max(1, static_cast<int>(computed));
+            return std::max(min, static_cast<int>(computed));
         }
 
         // Unknown object forms (none of param/screenDivide/scale) keep
