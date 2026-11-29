@@ -196,6 +196,47 @@ void testHostContextTeardown(nm::EffectRegistry& registry) {
 
 } // namespace
 
+void testPassViewportAndClear(nm::EffectRegistry& registry) {
+    // reference 26a49581 + a3d53a4d: a pass with clear:true wipes its bound
+    // colour attachments to transparent black, and an authored pass viewport
+    // clips the draw to the resolved box on the presented surface.
+    nm::Graph graph = nm::compileGraph(QStringLiteral(
+        "search synth\nsolid(color: #00ff00).write(o0)\nrender(o0)"), registry);
+    // The DSL-compiled graph has no authored viewport or clear (the solid
+    // effect defines neither), so the compiled render must first reproduce
+    // the unmodified frame. Then the test authors a viewport box and a clear
+    // directly on the passes, the way the reference's manual-graph contract
+    // accepts an already-numeric box.
+    nm::Backend backend;
+    backend.setup(nullptr, kDataRoot, QSize(32, 16));
+    backend.render(graph, 0.25);
+    const QImage plain = backend.readSurface();
+    check(!plain.isNull() && plain.pixelColor(16, 8).alpha() == 255,
+          "the unmodified graph presents the solid normally");
+
+    // Author a half-screen viewport (numeric box, the legacy passthrough
+    // contract) plus clear on the LAST pass -- the presented blit.
+    nm::Pass& blit = graph.passes.last();
+    blit.clear = QJsonValue(true);
+    blit.viewport = QJsonValue(QJsonObject{{"x", 0}, {"y", 0}, {"w", 16}, {"h", 8}});
+    backend.render(graph, 0.25);
+    const QImage clipped = backend.readSurface();
+    // readSurface() flips to top-down, so the GL box (x 0..15, y 0..7) is
+    // the image's LEFT-BOTTOM quadrant.
+    check(clipped.pixelColor(8, 12).alpha() == 255,
+          "inside the authored viewport box the pass still draws the solid");
+    check(clipped.pixelColor(24, 8).alpha() == 0 && clipped.pixelColor(8, 4).alpha() == 0,
+          "outside the authored viewport box the clear left the surface transparent");
+
+    // restore passthrough: without the authored viewport the same graph
+    // renders as before (no viewport branch takes the authored path).
+    blit.clear = QJsonValue();
+    blit.viewport = QJsonValue();
+    backend.render(graph, 0.25);
+    check(maxDifference(backend.readSurface(), plain) == 0,
+          "removing the authored viewport and clear restores the unmodified frame");
+}
+
 int main(int argc, char** argv) {
     QSurfaceFormat format;
     format.setVersion(4, 1);
@@ -210,6 +251,7 @@ int main(int argc, char** argv) {
     testInterleavedOwnedContexts(registry);
     testOwnedTeardown(registry);
     testHostContextTeardown(registry);
+    testPassViewportAndClear(registry);
 
     std::printf("%s (%d failure%s)\n", g_failures == 0 ? "ALL PASS" : "FAILED", g_failures,
                 g_failures == 1 ? "" : "s");
