@@ -2255,13 +2255,6 @@ GpuSurface& Backend::resolveInputSurface(const Graph& graph, const QString& texI
 }
 
 std::optional<ViewportBox> Backend::resolvePassViewport(const Pass& pass) const {
-    // reference pipeline.js resolvePassViewport: an authored pass `viewport`
-    // spec resolves to backend x/y/w/h numbers against the PASS's own uniform
-    // context (`pass.uniforms`), not the frame-wide merge — two passes may
-    // carry the same-named parameter at different values. Resolution happens
-    // per frame; the reference's cached `_viewportBox` reuse is an allocation
-    // optimization with no observable difference, so this port re-resolves
-    // each call.
     return nm::resolvePassViewport(pass.viewport, pass.uniforms, m_size);
 }
 
