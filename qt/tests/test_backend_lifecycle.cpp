@@ -16,11 +16,22 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <stdexcept>
 #include <vector>
+
+namespace nm {
+struct BackendTestAccess {
+    static unsigned int firstProgramUboBuffer(const Backend& backend) {
+        for (auto it = backend.m_programs.cbegin(); it != backend.m_programs.cend(); ++it) {
+            if (it->hasUbo && it->uboBuffer != 0) return it->uboBuffer;
+        }
+        return 0;
+    }
+};
+} // namespace nm
 
 namespace {
 
@@ -194,6 +205,42 @@ void testHostContextTeardown(nm::EffectRegistry& registry) {
     context.doneCurrent();
 }
 
+// The reference's resource-lifecycle fix (upstream GAP-096) deletes every uniform
+// block buffer alongside its program in releaseProgram(), and routes destroy()
+// through it. The port releases its programs only in releaseGl(), which already
+// frees each program's std140 UBO buffer next to its handle; this check makes
+// that deletion observable. remap is the one corpus effect compiled with the
+// std140 UBO (synth/remap).
+void testUboRelease(nm::EffectRegistry& registry) {
+    QOpenGLContext context;
+    context.setFormat(QSurfaceFormat::defaultFormat());
+    QOffscreenSurface surface;
+    if (!context.create()) {
+        check(false, "UBO host context creation");
+        return;
+    }
+    surface.setFormat(context.format());
+    surface.create();
+    context.makeCurrent(&surface);
+    QOpenGLFunctions_4_1_Core f;
+    f.initializeOpenGLFunctions();
+
+    const nm::Graph graph = nm::compileGraph(QStringLiteral(
+        "search synth\nremap(bgColor: #336699, bgAlpha: 1).write(o0)\nrender(o0)"), registry);
+    nm::Backend backend;
+    backend.setup(&context, kDataRoot, QSize(32, 32));
+    backend.render(graph, 0.0);
+    const GLuint ubo = nm::BackendTestAccess::firstProgramUboBuffer(backend);
+    check(ubo != 0, "a graph with the std140 UBO effect compiles a program with a uniform block buffer");
+    backend.releaseGl();
+    backend.releaseGl(); // idempotent
+    check(f.glIsBuffer(ubo) == GL_FALSE,
+          "releaseGl() deletes the compiled program's uniform block buffer with the program");
+    check(f.glGetError() == GL_NO_ERROR, "the UBO release cycle leaves no GL error");
+    check(QOpenGLContext::currentContext() == &context, "the host context stays current");
+    context.doneCurrent();
+}
+
 } // namespace
 
 void testPassViewportAndClear(nm::EffectRegistry& registry) {
@@ -271,6 +318,7 @@ int main(int argc, char** argv) {
     testInterleavedOwnedContexts(registry);
     testOwnedTeardown(registry);
     testHostContextTeardown(registry);
+    testUboRelease(registry);
     testPassViewportAndClear(registry);
 
     std::printf("%s (%d failure%s)\n", g_failures == 0 ? "ALL PASS" : "FAILED", g_failures,
