@@ -236,18 +236,13 @@ void testPassViewportAndClear(nm::EffectRegistry& registry) {
     check(maxDifference(backend.readSurface(), plain) == 0,
           "removing the authored viewport and clear restores the unmodified frame");
 
-    // Two passes carry the same viewport parameter at different values: the
-    // reference resolves each pass's viewport from pass.uniforms (reference
-    // pipeline.js resolvePassViewport), so the solid pass must clip to its
-    // own value (8), not the blit's value (16) that a frame-wide uniform
-    // merge would pick.
     nm::Graph scoped = nm::compileGraph(QStringLiteral(
         "search synth\nsolid(color: #00ff00).write(o0)\nrender(o0)"), registry);
     nm::Pass& solidPass = scoped.passes.first();
     solidPass.viewport = QJsonValue(QJsonObject{{"width", QJsonObject{{"param", "size"}}}});
     solidPass.uniforms.insert(QStringLiteral("size"), 8.0);
     nm::Pass& scopedBlit = scoped.passes.last();
-    scopedBlit.uniforms.insert(QStringLiteral("size"), 16.0); // same name, different value
+    scopedBlit.uniforms.insert(QStringLiteral("size"), 16.0);
 
     nm::Backend scopedBackend;
     scopedBackend.setup(nullptr, kDataRoot, QSize(32, 16));
