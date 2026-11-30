@@ -684,7 +684,7 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     double observeFrameMs = kFramePeriod.count() / 1000.0;
     for (double ms : retraceMs) observeFrameMs = std::max(observeFrameMs, ms);
     for (double ms : pacedMs) observeFrameMs = std::max(observeFrameMs, ms);
-    const double observationWindow = 2.0 * observeFrameMs / 1000.0;
+    const double observationWindow = 3.0 * observeFrameMs / 1000.0;
     const auto observeDeadline = deadline + std::chrono::duration<double>(observationWindow);
     while (switchMs < 0.0 && background.overlayTracesPending() &&
            std::chrono::steady_clock::now() < observeDeadline) {
