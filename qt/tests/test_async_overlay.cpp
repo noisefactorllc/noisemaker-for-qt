@@ -678,13 +678,16 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     // overshoot it, and the trace can still need a frame's worth of leftover
     // CPU after the deadline's wall-clock instant. The observation window is
     // therefore measured, not assumed: it spans the overshoot of the worst
-    // render this run observed plus one more render at that duration, so the
+    // render this run observed plus one more render at that duration, plus
+    // one frame's worth of the CPU the frames burn past the deadline, so the
     // check measures the trace's ten-times bound instead of the observation
-    // lag. Frames keep their 60 Hz pace inside the window.
+    // lag. Frames keep their 60 Hz pace inside the window, and the trace
+    // receives that CPU at the rate the frames leave it.
     double observeFrameMs = kFramePeriod.count() / 1000.0;
     for (double ms : retraceMs) observeFrameMs = std::max(observeFrameMs, ms);
     for (double ms : pacedMs) observeFrameMs = std::max(observeFrameMs, ms);
-    const double observationWindow = 2.0 * observeFrameMs / 1000.0;
+    const double leftoverCpuMs = kFramePeriod.count() / 1000.0 * pacedCpus / spareCpus;
+    const double observationWindow = (2.0 * observeFrameMs + leftoverCpuMs) / 1000.0;
     const auto observeDeadline = deadline + std::chrono::duration<double>(observationWindow);
     while (switchMs < 0.0 && background.overlayTracesPending() &&
            std::chrono::steady_clock::now() < observeDeadline) {
@@ -701,9 +704,9 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     const bool completedLive = switchMs >= 0.0;
     std::printf("  60 Hz frames with nothing to trace: process CPU %.2f s per second of %u hardware threads; "
                 "%.2f CPUs left to the trace\n", pacedCpus, cpus, spareCpus);
-    std::printf("  live re-trace completion %.3f s after %zu paced frames; bound %.3f s, ten times the trace's time %.3f s plus the observation window %.3f s "
-                "(synchronous re-trace %.3f s, %.3f CPU s)\n",
-                completionSeconds, pacedMs.size(), 10.0 * traceSeconds + observationWindow, traceSeconds, observationWindow, syncRetrace, syncRetraceCpu);
+    std::printf("  live re-trace completion %.3f s after %zu paced frames; bound %.3f s, ten times the trace's time %.3f s plus the observation window %.3f s (%.0f ms observing frames + %.0f ms leftover CPU) "
+          "(synchronous re-trace %.3f s, %.3f CPU s)\n",
+          completionSeconds, pacedMs.size(), 10.0 * traceSeconds + observationWindow, traceSeconds, observationWindow, 2.0 * observeFrameMs, leftoverCpuMs, syncRetrace, syncRetraceCpu);
     check(completedLive,
           "the overlay changes to the completed trace while frames continue at 60 Hz, within ten times the trace's time "
           "at the CPU that the frames leave it, plus the measured observation window");
