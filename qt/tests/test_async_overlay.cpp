@@ -678,21 +678,14 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     // overshoot it, and the trace can still need a frame's worth of leftover
     // CPU after the deadline's wall-clock instant. The observation window is
     // therefore measured, not assumed: it spans the overshoot of the worst
-    // frame this run observed plus one more render at that duration, so the
+    // render this run observed plus one more render at that duration, so the
     // check measures the trace's ten-times bound instead of the observation
     // lag. Frames keep their 60 Hz pace inside the window.
     double observeFrameMs = kFramePeriod.count() / 1000.0;
     for (double ms : retraceMs) observeFrameMs = std::max(observeFrameMs, ms);
     for (double ms : pacedMs) observeFrameMs = std::max(observeFrameMs, ms);
-    // One more lag the window cannot see: the observing frame is only issued
-    // on a 60 Hz tick, so if the trace ends mid-tick the completion is not
-    // seen until the NEXT tick, up to one 16.667 ms period later, which no
-    // render duration can predict (an 8 ms overshoot, one tick, in the
-    // 2026-11-30 Windows CI run 46418291517). The bound therefore counts one
-    // tick of tick latency explicitly.
-    const double tickSeconds = kFramePeriod.count() / 1000000.0;
     const double observationWindow = 2.0 * observeFrameMs / 1000.0;
-    const auto observeDeadline = deadline + std::chrono::duration<double>(observationWindow + tickSeconds);
+    const auto observeDeadline = deadline + std::chrono::duration<double>(observationWindow);
     while (switchMs < 0.0 && background.overlayTracesPending() &&
            std::chrono::steady_clock::now() < observeDeadline) {
         nextFrame += kFramePeriod;
@@ -710,10 +703,10 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
                 "%.2f CPUs left to the trace\n", pacedCpus, cpus, spareCpus);
     std::printf("  live re-trace completion %.3f s after %zu paced frames; bound %.3f s, ten times the trace's time %.3f s plus the observation window %.3f s "
                 "(synchronous re-trace %.3f s, %.3f CPU s)\n",
-                completionSeconds, pacedMs.size(), 10.0 * traceSeconds + observationWindow + tickSeconds, traceSeconds, observationWindow, syncRetrace, syncRetraceCpu);
+                completionSeconds, pacedMs.size(), 10.0 * traceSeconds + observationWindow, traceSeconds, observationWindow, syncRetrace, syncRetraceCpu);
     check(completedLive,
           "the overlay changes to the completed trace while frames continue at 60 Hz, within ten times the trace's time "
-          "at the CPU that the frames leave it, plus the measured observation window and one tick");
+          "at the CPU that the frames leave it, plus the measured observation window");
     if (!completedLive) {
         background.waitForOverlayTraces();
         switchMs = timedRender();
@@ -808,28 +801,12 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
         // frame period pulls the envelope onto the cadence itself, and a
         // throttled frame flips the comparison on the host's own cadence, not
         // on a trace stall.
-        //
-        // One further blind spot the envelope cannot fix: a rare preemption
-        // that the 60 steady frames never sampled can land inside the 31
-        // counted frames and flip the max comparison, although the run itself
-        // measured that preemption tail in the paced frames (their slowest
-        // frame, which this check prints but never counts, is the host's
-        // preemption tail over hundreds of frames, the run 2026-11-30 macOS
-        // CI run 46418291517 observed 128.0 ms paced against a 127.8 ms
-        // counted frame). The ceiling therefore also accepts a counted frame
-        // up to the host's own measured preemption tail, capped at the
-        // four-frames allowance these same frames already satisfy, so a trace
-        // stall beyond the host's own tail still fails.
-        const double pacedMaxMs = pacedMs.empty() ? 0.0
-            : *std::max_element(pacedMs.begin(), pacedMs.end());
-        const double preemptionCeiling = std::min(pacedMaxMs, 4.0 * maxSteadyMs + 0.05);
-        const double maxBound = std::max({envelope, steadyMax + kFrameBudgetMs, preemptionCeiling});
-        std::printf("  counted-max bound %.3f ms = max(envelope %.3f ms, slowest steady frame %.3f ms + one 60 Hz period %.3f ms, preemption ceiling %.3f ms)\n",
-                    maxBound, envelope, steadyMax, kFrameBudgetMs, preemptionCeiling);
+        const double maxBound = std::max(envelope, steadyMax + kFrameBudgetMs);
+        std::printf("  counted-max bound %.3f ms = max(envelope %.3f ms, slowest steady frame %.3f ms + one 60 Hz period %.3f ms)\n",
+                    maxBound, envelope, steadyMax, kFrameBudgetMs);
         check(countedMax <= maxBound,
               "no render() during a 1920x1080 re-trace, nor the switch to the completed overlay, "
-              "is slower than the steady envelope, the display cadence plus the slowest steady frame, "
-              "or the host's own measured preemption tail within the four-frames allowance");
+              "is slower than the steady envelope or the display cadence plus the slowest steady frame");
         check(retraceMedian <= medianBound,
               "the median render() during a 1920x1080 re-trace stays within the steady interquartile range "
               "and half of one CPU's share of the steady median, scaled by the CPU that other processes took");
