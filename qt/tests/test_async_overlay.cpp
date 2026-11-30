@@ -599,7 +599,7 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     // The CPU that a host presenting at 60 Hz leaves to the trace: the process
     // CPU while frames are paced at 60 Hz with nothing to trace.
     constexpr auto kFramePeriod = std::chrono::microseconds(16667);
-    constexpr int kPacedSteadyFrames = 60;
+    constexpr int kPacedSteadyFrames = 120;
     cpu = processCpuSeconds();
     start = std::chrono::steady_clock::now();
     auto pacedFrame = start;
