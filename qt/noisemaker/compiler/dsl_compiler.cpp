@@ -200,7 +200,13 @@ QJsonObject normalizePass(const ExpandedPass& pass, const QJsonObject& defineMap
                 const QString defineName = it.value().toString();
                 if (!uniforms.contains(globalKey)) continue;
                 const QJsonValue v = uniforms.value(globalKey);
-                const int coerced = v.isBool() ? (v.toBool() ? 1 : 0) : static_cast<int>(std::trunc(v.toDouble()));
+                QJsonValue coerced;
+                if (v.isBool()) {
+                    coerced = QJsonValue(v.toBool() ? 1 : 0);
+                } else {
+                    const double number = v.toDouble();
+                    coerced = std::isfinite(number) ? QJsonValue(std::trunc(number)) : QJsonValue(QJsonValue::Null);
+                }
                 defines.insert(defineName, coerced);
                 uniforms.remove(globalKey);
             }
