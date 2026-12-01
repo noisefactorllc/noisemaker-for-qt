@@ -195,7 +195,7 @@ bool isTruthy(const QJsonValue& v) {
         case QJsonValue::Bool:
             return v.toBool();
         case QJsonValue::Double:
-            return v.toDouble() != 0.0;
+            return v.toDouble() != 0.0 && !std::isnan(v.toDouble());
         case QJsonValue::String:
             return !v.toString().isEmpty();
         case QJsonValue::Array:
@@ -203,6 +203,13 @@ bool isTruthy(const QJsonValue& v) {
             return true;
     }
     return false;
+}
+
+QJsonValue cloneCompilerNode(const QJsonValue& node) {
+    if (!node.isObject() && !node.isArray()) return node;
+    // Reference clone() performs a JSON round trip, unlike object spread.
+    const QJsonArray wrapped{stripPrivateCompilerKeys(node)};
+    return QJsonDocument::fromJson(QJsonDocument(wrapped).toJson(QJsonDocument::Compact)).array().at(0);
 }
 
 // value -> [non-empty string segments], or an EMPTY list for "null" (no
@@ -772,8 +779,7 @@ QJsonValue Validator::substituteInternal(const QJsonValue& nodeVal, const QStrin
         const QString name = node.value(QStringLiteral("name")).toString();
         QStringList nestedResolving = resolving;
         nestedResolving.append(name);
-        QJsonValue result = stripPrivateCompilerKeys(
-            substitute(symbols_.value(name), nestedResolving));
+        QJsonValue result = substitute(cloneCompilerNode(symbols_.value(name)), nestedResolving);
         // Marks the substituted node as having come from a variable
         // reference -- resolveNumericArg's Number/Boolean case and
         // compileAutomationDescriptor both read this back (verified against the
@@ -827,7 +833,7 @@ void Validator::bindVar(const QJsonObject& v) {
     const QString name = v.value(QStringLiteral("name")).toString();
     // Reference declareVar: substitute(clone(v.expr), [v.name]) — the clone
     // drops the parser's private keys before the symbol tree is stored.
-    const QJsonValue expr = substitute(stripPrivateCompilerKeys(v.value(QStringLiteral("expr"))), {name});
+    const QJsonValue expr = substitute(cloneCompilerNode(v.value(QStringLiteral("expr"))), {name});
     if (isStarterChain(expr)) {
         const QJsonValue head = firstChainCall(expr);
         if (!head.isUndefined()) pushDiag(QStringLiteral("S006"), head);
@@ -2075,22 +2081,26 @@ void Validator::resolveNumericArg(const ParamDef& def, const QJsonValue& node, c
     }
     if (t == NodeKind::Number || t == NodeKind::Boolean) {
         const QJsonObject n = node.toObject();
+        const bool nullNumber = t == NodeKind::Number && n.value(QStringLiteral("value")).isNull();
         const double value = (t == NodeKind::Boolean) ? (n.value(QStringLiteral("value")).toBool() ? 1.0 : 0.0)
                                                         : n.value(QStringLiteral("value")).toDouble();
         const double clamped = clampValue(value, def.minValue, def.maxValue);
         if (clamped != value) {
             pushDiag(QStringLiteral("S002"), node,
                       QStringLiteral("Argument out of range for '%1' in %2() (got %3, clamped to %4)")
-                          .arg(def.name, call.value(QStringLiteral("name")).toString(), js::numberToString(value),
+                          .arg(def.name, call.value(QStringLiteral("name")).toString(),
+                               nullNumber ? QStringLiteral("null") : js::numberToString(value),
                                js::numberToString(clamped)));
         }
+        const QJsonValue resolved = nullNumber && clamped == value
+            ? QJsonValue(QJsonValue::Null) : QJsonValue(clamped);
         if (n.contains(QStringLiteral("_varRef"))) {
             QJsonObject wrapped;
             wrapped.insert(QStringLiteral("_varRef"), n.value(QStringLiteral("_varRef")));
-            wrapped.insert(QStringLiteral("value"), clamped);
+            wrapped.insert(QStringLiteral("value"), resolved);
             args.insert(argKey, wrapped);
         } else {
-            args.insert(argKey, clamped);
+            args.insert(argKey, resolved);
         }
         return;
     }
