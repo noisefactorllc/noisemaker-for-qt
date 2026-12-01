@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QHash>
+#include <QSet>
 #include <QImage>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -123,8 +124,11 @@ public:
     void render(const Graph& graph, double t, double presentationTimestamp);
     // reference Pipeline.compilePrograms(graph): compiles every pass's
     // program into the cache without rendering. A rejected program throws
-    // and the cache keeps only what compiled, so a failed recompile never
-    // evicts the accepted programs of the running graph.
+    // and rolls its already-compiled candidates back out of the cache, so a
+    // failed recompile keeps the accepted programs of the running graph.
+    // reference releaseProgram()/destroy(): releasing a program also frees
+    // its uniform-block buffers, and a committed graph releases the
+    // programs the previous graph left behind.
     void preparePrograms(const Graph& graph);
 
     // Selects how render() traces asyncInit overlays (OverlayTraceMode).
@@ -398,6 +402,8 @@ private:
     void createFullscreenVao();
     void createEmptyVao();
     const CompiledProgram& programFor(const Pass& pass);
+    CompiledProgram compileProgram(const Pass& pass);
+    void releaseProgram(CompiledProgram& program);
     int probeColorBytesPerSample();
     bool applyMrtFormatBudgets(Graph& graph);
     QByteArray loadEffectSource(const Pass& pass) const;
@@ -461,6 +467,7 @@ private:
     bool m_warnedMrtDemotion = false;
 
     QHash<QString, CompiledProgram> m_programs; // cache key -> compiled program
+    QSet<QString> m_activeProgramKeys;          // cache keys of the last committed graph
     std::unique_ptr<SurfaceCache> m_surfaces;   // texId -> GpuSurface registry
     QString m_currentRenderSurface;             // last graph.renderSurface seen by render()
     double m_time = 0.0;

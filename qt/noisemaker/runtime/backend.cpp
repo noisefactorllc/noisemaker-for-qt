@@ -1348,12 +1348,10 @@ void Backend::releaseGl() {
         m_surfaces.reset();
     }
     for (auto it = m_programs.begin(); it != m_programs.end(); ++it) {
-        if (it->hasUbo) {
-            m_gl->glDeleteBuffers(1, &it->uboBuffer);
-        }
-        m_gl->glDeleteProgram(it->handle);
+        releaseProgram(*it);
     }
     m_programs.clear();
+    m_activeProgramKeys.clear();
     m_maxTextureSize = 0;
     m_maxColorBytesPerSample = 0;
     m_warnedVolumeClamp = false;
@@ -1648,13 +1646,32 @@ QByteArray Backend::loadVertexSource(const Pass& pass) const {
 }
 
 // reference Pipeline.compilePrograms(graph): compiles the candidate
-// graph's programs before the graph becomes current. A rejected program
-// throws here; the port's cache inserts a program only after its compile
-// and link succeeded (programFor()), so the accepted programs of the
-// running graph stay in place and the next frames keep rendering them.
+// graph's programs before the graph becomes current. Candidates compile
+// into a local batch that reaches the cache only after every pass compiled;
+// a rejected program throws and frees its already-compiled candidates, so
+// the accepted programs of the running graph stay in place and the next
+// frames keep rendering them (reference _retainedPrograms rollback).
+// reference releaseProgram(): releasing a program frees its uniform-block
+// buffers too; render() releases the previous graph's left-behind programs
+// through the same helper once the new graph commits.
 void Backend::preparePrograms(const Graph& graph) {
-    for (const Pass& pass : graph.passes) {
-        programFor(pass);
+    QVector<QPair<QString, CompiledProgram>> candidates;
+    try {
+        QSet<QString> batched;
+        for (const Pass& pass : graph.passes) {
+            const QString key = programCacheKey(pass);
+            if (m_programs.contains(key) || batched.contains(key)) continue;
+            batched.insert(key);
+            candidates.append({key, compileProgram(pass)});
+        }
+    } catch (...) {
+        for (auto it = candidates.begin(); it != candidates.end(); ++it) {
+            releaseProgram(it->second);
+        }
+        throw;
+    }
+    for (auto it = candidates.begin(); it != candidates.end(); ++it) {
+        m_programs.insert(it->first, it->second);
     }
 }
 
@@ -1665,6 +1682,11 @@ const Backend::CompiledProgram& Backend::programFor(const Pass& pass) {
         return cached.value();
     }
 
+    const CompiledProgram compiled = compileProgram(pass);
+    return m_programs.insert(key, compiled).value();
+}
+
+Backend::CompiledProgram Backend::compileProgram(const Pass& pass) {
     // Agent points/billboards passes and triangle mesh passes
     // (render/meshRender render.vert) link their own vertex stage.
     const bool usesVertexStage = isAgentDrawMode(pass.drawMode) || pass.drawMode == QStringLiteral("triangles");
@@ -1805,7 +1827,14 @@ const Backend::CompiledProgram& Backend::programFor(const Pass& pass) {
         compiled.uboBlockSize = blockSize;
     }
 
-    return m_programs.insert(key, compiled).value();
+    return compiled;
+}
+
+void Backend::releaseProgram(CompiledProgram& program) {
+    if (program.hasUbo) {
+        m_gl->glDeleteBuffers(1, &program.uboBuffer);
+    }
+    m_gl->glDeleteProgram(program.handle);
 }
 
 QJsonObject Backend::engineUniforms() const {
@@ -2700,6 +2729,25 @@ void Backend::renderInternal(
             << QStringLiteral("nm::Backend: demoted trailing MRT attachments to fit the device's %1-byte color budget")
                    .arg(m_maxColorBytesPerSample);
         m_warnedMrtDemotion = true;
+    }
+
+    // reference Pipeline.compilePrograms commit: the rendered graph is the
+    // committed candidate; releasing the programs the previous graph left
+    // behind frees their uniform-block buffers too (releaseProgram()).
+    QSet<QString> activeKeys;
+    for (const Pass& pass : effectiveGraph.passes) {
+        activeKeys.insert(programCacheKey(pass));
+    }
+    if (activeKeys != m_activeProgramKeys) {
+        for (auto it = m_programs.begin(); it != m_programs.end();) {
+            if (!activeKeys.contains(it.key())) {
+                releaseProgram(*it);
+                it = m_programs.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        m_activeProgramKeys = activeKeys;
     }
 
     // reference Pipeline.render: t is normalized and wraps, so a backwards

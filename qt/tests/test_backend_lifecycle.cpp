@@ -7,12 +7,16 @@
 #include "../noisemaker/compiler/effect_registry.h"
 #include "../noisemaker/runtime/backend.h"
 
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions_4_1_Core>
 #include <QSurfaceFormat>
+#include <QTemporaryDir>
 
 #include <algorithm>
 #include <cmath>
@@ -30,6 +34,14 @@ struct BackendTestAccess {
         }
         return 0;
     }
+    static QList<unsigned int> programHandles(const Backend& backend) {
+        QList<unsigned int> out;
+        for (auto it = backend.m_programs.cbegin(); it != backend.m_programs.cend(); ++it) {
+            out.append(it->handle);
+        }
+        return out;
+    }
+    static int programCount(const Backend& backend) { return backend.m_programs.size(); }
 };
 } // namespace nm
 
@@ -205,12 +217,6 @@ void testHostContextTeardown(nm::EffectRegistry& registry) {
     context.doneCurrent();
 }
 
-// The reference's resource-lifecycle fix (upstream GAP-096) deletes every uniform
-// block buffer alongside its program in releaseProgram(), and routes destroy()
-// through it. The port releases its programs only in releaseGl(), which already
-// frees each program's std140 UBO buffer next to its handle; this check makes
-// that deletion observable. remap is the one corpus effect compiled with the
-// std140 UBO (synth/remap).
 void testUboRelease(nm::EffectRegistry& registry) {
     QOpenGLContext context;
     context.setFormat(QSurfaceFormat::defaultFormat());
@@ -237,6 +243,120 @@ void testUboRelease(nm::EffectRegistry& registry) {
     check(f.glIsBuffer(ubo) == GL_FALSE,
           "releaseGl() deletes the compiled program's uniform block buffer with the program");
     check(f.glGetError() == GL_NO_ERROR, "the UBO release cycle leaves no GL error");
+    check(QOpenGLContext::currentContext() == &context, "the host context stays current");
+    context.doneCurrent();
+}
+
+bool copyTree(const QString& src, const QString& dst) {
+    if (!QDir().mkpath(dst)) return false;
+    const QFileInfoList entries =
+        QDir(src).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QFileInfo& entry : entries) {
+        const QString target = dst + QLatin1Char('/') + entry.fileName();
+        if (entry.isDir()) {
+            if (!copyTree(entry.filePath(), target)) return false;
+        } else if (!QFile::copy(entry.filePath(), target)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void testProgramEviction(nm::EffectRegistry& registry) {
+    QOpenGLContext context;
+    context.setFormat(QSurfaceFormat::defaultFormat());
+    QOffscreenSurface surface;
+    if (!context.create()) {
+        check(false, "eviction host context creation");
+        return;
+    }
+    surface.setFormat(context.format());
+    surface.create();
+    context.makeCurrent(&surface);
+    QOpenGLFunctions_4_1_Core f;
+    f.initializeOpenGLFunctions();
+
+    const nm::Graph graphA = nm::compileGraph(QString::fromUtf8(kFeedback), registry);
+    const nm::Graph graphB = nm::compileGraph(QStringLiteral(
+        "search synth, filter\nsolid(color: #000000).text(text: \"x\").write(o0)\nrender(o0)"), registry);
+    nm::Backend backend;
+    backend.setup(&context, kDataRoot, QSize(32, 32));
+
+    backend.render(graphA, 0.0);
+    const QList<unsigned int> handlesA = nm::BackendTestAccess::programHandles(backend);
+    check(!handlesA.isEmpty(), "the first graph compiles programs into the cache");
+
+    backend.preparePrograms(graphB);
+    const int countAfterPrepare = nm::BackendTestAccess::programCount(backend);
+    check(countAfterPrepare > handlesA.size(),
+          "the candidate graph's programs join the running graph's in the cache");
+
+    backend.render(graphB, 0.0);
+    f.glUseProgram(0);
+    const QList<unsigned int> handlesAfterRender = nm::BackendTestAccess::programHandles(backend);
+    const QSet<unsigned int> liveAfterRender(handlesAfterRender.cbegin(), handlesAfterRender.cend());
+    check(countAfterPrepare > handlesAfterRender.size(),
+          "rendering a committed second graph evicts the previous graph's left-behind programs");
+    bool live = true;
+    for (unsigned int handle : handlesAfterRender) live = live && f.glIsProgram(handle) == GL_TRUE;
+    check(live, "the committed second graph's programs are live GL programs");
+    bool freed = true;
+    for (unsigned int handle : handlesA) {
+        if (liveAfterRender.contains(handle)) continue;
+        freed = freed && f.glIsProgram(handle) == GL_FALSE;
+    }
+    check(freed, "rendering a second graph releases the first graph's programs");
+    check(f.glGetError() == GL_NO_ERROR, "the graph-switch cycles leave no GL error");
+    check(QOpenGLContext::currentContext() == &context, "the host context stays current");
+    context.doneCurrent();
+}
+
+void testProgramRollback(nm::EffectRegistry&) {
+    QOpenGLContext context;
+    context.setFormat(QSurfaceFormat::defaultFormat());
+    QOffscreenSurface surface;
+    if (!context.create()) {
+        check(false, "rollback host context creation");
+        return;
+    }
+    surface.setFormat(context.format());
+    surface.create();
+    context.makeCurrent(&surface);
+    QOpenGLFunctions_4_1_Core f;
+    f.initializeOpenGLFunctions();
+
+    QTemporaryDir temp;
+    const QString copiedRoot = temp.path() + QStringLiteral("/data");
+    const bool copied = copyTree(QStringLiteral("qt/noisemaker"), copiedRoot)
+        && QFile::remove(copiedRoot + QStringLiteral("/shaders/effects/filter/blur/blurV.frag"));
+    check(copied, "a copied data tree without filter/blur's second shader stage");
+
+    nm::EffectRegistry copiedRegistry;
+    copiedRegistry.loadAll(copiedRoot);
+    const nm::Graph graphAccepted = nm::compileGraph(QString::fromUtf8(kFeedback), copiedRegistry);
+    const nm::Graph graphBroken = nm::compileGraph(QStringLiteral(
+        "search synth, filter\nnoise().blur().write(o0)\nrender(o0)"), copiedRegistry);
+
+    nm::Backend backend;
+    backend.setup(&context, copiedRoot, QSize(32, 32));
+    backend.render(graphAccepted, 0.0);
+    const QList<unsigned int> acceptedHandles = nm::BackendTestAccess::programHandles(backend);
+    const int acceptedCount = nm::BackendTestAccess::programCount(backend);
+    check(acceptedCount > 0, "the running graph compiles its accepted programs");
+
+    bool threw = false;
+    try {
+        backend.preparePrograms(graphBroken);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    check(threw, "preparePrograms rejects the graph whose shader stage file is missing");
+    check(nm::BackendTestAccess::programCount(backend) == acceptedCount,
+          "a rejected candidate leaves no compiled programs in the cache");
+    bool live = true;
+    for (unsigned int handle : acceptedHandles) live = live && f.glIsProgram(handle) == GL_TRUE;
+    check(live, "the accepted graph's programs survive the rejected recompile");
+    check(f.glGetError() == GL_NO_ERROR, "the rejected recompile leaves no GL error");
     check(QOpenGLContext::currentContext() == &context, "the host context stays current");
     context.doneCurrent();
 }
@@ -319,6 +439,8 @@ int main(int argc, char** argv) {
     testOwnedTeardown(registry);
     testHostContextTeardown(registry);
     testUboRelease(registry);
+    testProgramEviction(registry);
+    testProgramRollback(registry);
     testPassViewportAndClear(registry);
 
     std::printf("%s (%d failure%s)\n", g_failures == 0 ? "ALL PASS" : "FAILED", g_failures,
