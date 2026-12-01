@@ -6,4 +6,5 @@ let zero = -0
 noise(scaleX: big, speed: tiny, loopOffset: neg).write(o0)
 noise(scaleX: osc(min: tiny)).adjust(brightness: big).write(o1)
 cellNoise(shape: neg, seed: zero).write(o2)
-render(o2)
+solid(color: big).write(o3)
+render(o3)

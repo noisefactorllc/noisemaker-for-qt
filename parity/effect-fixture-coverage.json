@@ -1208,6 +1208,7 @@
       "heightGrid_billboard.dsl",
       "heightGrid_billboard_alpha.dsl",
       "heightGrid_pointsRender_perspective.dsl",
+      "letNonFinite.dsl",
       "mashup.dsl",
       "physarum.dsl",
       "physarumNoSense.dsl",
