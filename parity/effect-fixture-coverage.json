@@ -1,8 +1,8 @@
 {
   "reference_commit": "015fd5e2e1c1d19de8a531f073ef4d8483929848",
   "reference_manifest_sha256": "05c4d7b7744837ae90a3bb4c89e5403ff09448a74d9d7e824abb3d719ad3314e",
-  "fixture_count": 394,
-  "compiled_fixture_graph_count": 394,
+  "fixture_count": 395,
+  "compiled_fixture_graph_count": 395,
   "authority_effect_count": 210,
   "effects_with_fixture_count": 210,
   "effects_with_no_fixture": [],
@@ -20,7 +20,8 @@
       "cnd_caustic.dsl"
     ],
     "classicNoisedeck.cellNoise": [
-      "cellNoise.dsl"
+      "cellNoise.dsl",
+      "letNonFinite.dsl"
     ],
     "classicNoisedeck.cellRefract": [
       "cellRefract.dsl"
@@ -79,7 +80,8 @@
       "splat.dsl"
     ],
     "filter.adjust": [
-      "adjust.dsl"
+      "adjust.dsl",
+      "letNonFinite.dsl"
     ],
     "filter.bloom": [
       "bloom.dsl"
@@ -939,6 +941,7 @@
       "lensFlareReferencePrime35.dsl",
       "lensFlareReferenceZoom.dsl",
       "lensWarp.dsl",
+      "letNonFinite.dsl",
       "lightLeak.dsl",
       "lighting.dsl",
       "lightingHeightMap.dsl",
