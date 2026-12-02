@@ -500,6 +500,40 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Numeric define promotion must preserve JSON's full number range and
+    // serialize non-finite results as null, as the pinned graph oracle does.
+    {
+        struct DefineCase {
+            const char* expression;
+            bool nullExpected;
+            double numberExpected;
+        };
+        const DefineCase cases[] = {
+            {"1 / 0", true, 0.0},
+            {"-1 / 0", true, 0.0},
+            {"0 / 0", true, 0.0},
+            {"2147483648", false, 2147483648.0},
+            {"-2147483649", false, -2147483649.0},
+            {"300.75", false, 300.0},
+            {"-300.75", false, -300.0},
+        };
+        for (const DefineCase& c : cases) {
+            const QString src = QStringLiteral("search synth\nnoise(loopOffset: %1).write(o0)\nrender(o0)\n")
+                                    .arg(QString::fromLatin1(c.expression));
+            try {
+                const QJsonObject graph = nm::compileGraphJson(src, registry());
+                const QJsonObject effectPass = graph.value(QStringLiteral("passes")).toArray().at(0).toObject();
+                const QJsonValue value = effectPass.value(QStringLiteral("defines")).toObject().value(QStringLiteral("LOOP_OFFSET"));
+                const QByteArray label = QByteArray("define promotion for ") + c.expression;
+                check(c.nullExpected ? value.isNull() : value.isDouble() && value.toDouble() == c.numberExpected,
+                      label.constData());
+            } catch (const std::exception& e) {
+                const QByteArray label = QByteArray("define promotion threw for ") + c.expression + ": " + e.what();
+                check(false, label.constData());
+            }
+        }
+    }
+
     // ======================================================================
     // compileGraph failures carry what compiler.js throws: the code plus the
     // diagnostics (or expand errors), and what() is compiler.js
