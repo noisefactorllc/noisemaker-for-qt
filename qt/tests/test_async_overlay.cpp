@@ -695,8 +695,8 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     // run's own render durations, so the check measures the trace, not that
     // lag. The leftover itself is measured without a trace running. In CI
     // run 46837582410 on Windows the trace averaged about a tenth of the
-    // leftover CPU the frames left, and the completion landed 15 ms past the
-    // bound after 6100 paced frames. The wait therefore measures the host's
+    // leftover CPU the frames left, and the completion landed just past the
+    // bound. The wait therefore measures the host's
     // system-wide CPU as well: the share the rest of the host took comes off
     // the leftover, and the bound is re-derived from what the trace could
     // receive. A quiet host attributes nothing and keeps the provisional
@@ -760,6 +760,9 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     // and the bound is the provisional one, unchanged.
     double outsideCpus = 0.0;
     bool hostAttributed = false;
+    // systemCpuSeconds() returns 0.0 when the host cannot report it; that is
+    // unknown, not a quiet host, and it must not print as a measurement.
+    const bool systemCpuKnown = systemCpuWaitStart > 0.0;
     double boundSeconds = 10.0 * traceSeconds + observationWindow;
     if (switchMs < 0.0 && background.overlayTracesPending()) {
         const double waited = secondsSince(start) - waitWallStart;
@@ -767,7 +770,7 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
             hostAttributed = true;
             const double processRate = (processCpuSeconds() - cpuWaitStart) / waited;
             const double systemRate = (systemCpuSeconds() - systemCpuWaitStart) / waited;
-            outsideCpus = std::max(0.0, systemRate - processRate);
+            if (systemCpuKnown) outsideCpus = std::max(0.0, systemRate - processRate);
             if (outsideCpus > 0.0) {
                 const double spareForTrace = std::max(0.1, spareCpus - outsideCpus);
                 boundSeconds = 10.0 * std::max(syncRetrace, syncRetraceCpu / spareForTrace) + observationWindow;
@@ -791,7 +794,7 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
             if (waitedAll > 1.0) {
                 const double processRate = (processCpuSeconds() - cpuWaitStart) / waitedAll;
                 const double systemRate = (systemCpuSeconds() - systemCpuWaitStart) / waitedAll;
-                outsideCpus = std::max(0.0, systemRate - processRate);
+                if (systemCpuKnown) outsideCpus = std::max(0.0, systemRate - processRate);
                 if (outsideCpus > 0.0) {
                     const double spareForTrace = std::max(0.1, spareCpus - outsideCpus);
                     boundSeconds = 10.0 * std::max(syncRetrace, syncRetraceCpu / spareForTrace) + observationWindow;
@@ -809,6 +812,8 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     if (outsideCpus > 0.0) {
         std::printf("  the host's other processes took %.2f of the %.2f CPUs the frames left; the bound uses the %.2f the trace could receive\n",
                     outsideCpus, spareCpus, std::max(0.1, spareCpus - outsideCpus));
+    } else if (hostAttributed && !systemCpuKnown) {
+        std::printf("  system-wide CPU is unknown on this host; the bound stays at the %.2f CPUs the frames left\n", spareCpus);
     } else if (hostAttributed) {
         std::printf("  the host's other processes took no measurable CPU over the wait; the bound stays at the %.2f CPUs the frames left\n", spareCpus);
     }
