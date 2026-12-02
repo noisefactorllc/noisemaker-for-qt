@@ -693,12 +693,11 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     // trace can still need a frame's worth of leftover CPU after the
     // deadline's instant. The observation window below is measured from the
     // run's own render durations, so the check measures the trace, not that
-    // lag. The leftover itself is measured without a trace running. In CI
-    // run 46837582410 on Windows the trace averaged about a tenth of the
-    // leftover CPU the frames left, and the completion landed just past the
-    // bound. The wait therefore measures the host's
-    // system-wide CPU as well: the share the rest of the host took comes off
-    // the leftover, and the bound is re-derived from what the trace could
+    // lag. The leftover itself is measured without a trace running, so other
+    // host processes can still take most of the CPU the frames left and push
+    // completion past the provisional bound. The wait therefore measures the
+    // host's system-wide CPU as well: the share the rest of the host took comes
+    // off the leftover, and the bound is re-derived from what the trace could
     // receive. A quiet host attributes nothing and keeps the provisional
     // bound unchanged.
     const double spareCpus = std::max(0.1, static_cast<double>(cpus) - pacedCpus);
