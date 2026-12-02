@@ -42,6 +42,7 @@
 #include <windows.h>
 #else
 #include <sys/resource.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -499,6 +500,42 @@ double processCpuSeconds() {
 #endif
 }
 
+// CPU seconds every process on the host has used, all cores, idle excluded.
+// A host that cannot report it returns 0.0, which leaves the host
+// attribution at zero.
+double systemCpuSeconds() {
+#if defined(_WIN32)
+    FILETIME idle, kernel, user;
+    if (!GetSystemTimes(&idle, &kernel, &user)) return 0.0;
+    const auto seconds = [](const FILETIME& t) {
+        return static_cast<double>((static_cast<unsigned long long>(t.dwHighDateTime) << 32) | t.dwLowDateTime) * 1e-7;
+    };
+    // GetSystemTimes reports kernel time including idle, so the idle file
+    // time comes back off the kernel share before the user share joins it.
+    return seconds(kernel) - seconds(idle) + seconds(user);
+#elif defined(__linux__)
+    FILE* stat = std::fopen("/proc/stat", "r");
+    if (!stat) return 0.0;
+    unsigned long long user = 0, nice = 0, system = 0, idle = 0;
+    unsigned long long iowait = 0, irq = 0, softirq = 0, steal = 0;
+    const int fields = std::fscanf(stat, "cpu %llu %llu %llu %llu %llu %llu %llu %llu",
+                                   &user, &nice, &system, &idle, &iowait, &irq, &softirq, &steal);
+    std::fclose(stat);
+    if (fields < 4) return 0.0;
+    unsigned long long used = user + nice + system;
+    if (fields > 5) used += irq;
+    if (fields > 6) used += softirq;
+    if (fields > 7) used += steal;
+    // /proc/stat counts jiffies; getrusage counts seconds, so scale the
+    // counter to seconds before it feeds a rate next to the process rate.
+    const long ticks = sysconf(_SC_CLK_TCK);
+    if (ticks <= 0) return 0.0;
+    return static_cast<double>(used) / static_cast<double>(ticks);
+#else
+    return 0.0;
+#endif
+}
+
 // The p quantile of `samples` (linear interpolation between order statistics).
 double quantile(std::vector<double> samples, double p) {
     std::sort(samples.begin(), samples.end());
@@ -656,12 +693,27 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     // trace can still need a frame's worth of leftover CPU after the
     // deadline's instant. The observation window below is measured from the
     // run's own render durations, so the check measures the trace, not that
-    // lag.
+    // lag. The leftover itself is measured without a trace running. In CI
+    // run 46837582410 on Windows the trace averaged about a tenth of the
+    // leftover CPU the frames left, and the completion landed 15 ms past the
+    // bound after 6100 paced frames. The wait therefore measures the host's
+    // system-wide CPU as well: the share the rest of the host took comes off
+    // the leftover, and the bound is re-derived from what the trace could
+    // receive. A quiet host attributes nothing and keeps the provisional
+    // bound unchanged.
     const double spareCpus = std::max(0.1, static_cast<double>(cpus) - pacedCpus);
     const double traceSeconds = std::max(syncRetrace, syncRetraceCpu / spareCpus);
     std::vector<double> pacedMs;
     const auto deadline = start + std::chrono::duration<double>(10.0 * traceSeconds);
     auto nextFrame = std::chrono::steady_clock::now();
+    // Host CPU over the live wait: the leftover the frames leave is measured
+    // without a trace, so a host whose other processes take that leftover
+    // starves the trace although the frames behave. System-wide CPU over the
+    // wait attributes the share this process did not use; a host that cannot
+    // report it leaves the attribution at zero.
+    const double cpuWaitStart = processCpuSeconds();
+    const double systemCpuWaitStart = systemCpuSeconds();
+    const double waitWallStart = secondsSince(start);
     while (switchMs < 0.0 && background.overlayTracesPending() && std::chrono::steady_clock::now() < deadline) {
         nextFrame += kFramePeriod;
         std::this_thread::sleep_until(nextFrame);
@@ -700,13 +752,66 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
         }
         pacedMs.push_back(sample);
     }
+    // If the provisional window expired with the trace pending, measure the
+    // host's CPU over the wait: the share the rest of the host took comes
+    // off the leftover the trace could receive, floored at the model's
+    // 0.1 CPUs, and the wait continues to the re-derived bound capped at
+    // twice the provisional one. On a quiet host the attribution is zero
+    // and the bound is the provisional one, unchanged.
+    double outsideCpus = 0.0;
+    bool hostAttributed = false;
+    double boundSeconds = 10.0 * traceSeconds + observationWindow;
+    if (switchMs < 0.0 && background.overlayTracesPending()) {
+        const double waited = secondsSince(start) - waitWallStart;
+        if (waited > 1.0) {
+            hostAttributed = true;
+            const double processRate = (processCpuSeconds() - cpuWaitStart) / waited;
+            const double systemRate = (systemCpuSeconds() - systemCpuWaitStart) / waited;
+            outsideCpus = std::max(0.0, systemRate - processRate);
+            if (outsideCpus > 0.0) {
+                const double spareForTrace = std::max(0.1, spareCpus - outsideCpus);
+                boundSeconds = 10.0 * std::max(syncRetrace, syncRetraceCpu / spareForTrace) + observationWindow;
+            }
+        }
+        const auto attributedDeadline = start +
+            std::chrono::duration<double>(std::min(2.0 * (10.0 * traceSeconds + observationWindow), boundSeconds));
+        while (switchMs < 0.0 && background.overlayTracesPending() &&
+               std::chrono::steady_clock::now() < attributedDeadline) {
+            nextFrame += kFramePeriod;
+            std::this_thread::sleep_until(nextFrame);
+            const double sample = timedRender();
+            if (!background.overlayTracesPending()) {
+                switchMs = sample;
+                break;
+            }
+            pacedMs.push_back(sample);
+        }
+        if (switchMs >= 0.0) {
+            const double waitedAll = secondsSince(start) - waitWallStart;
+            if (waitedAll > 1.0) {
+                const double processRate = (processCpuSeconds() - cpuWaitStart) / waitedAll;
+                const double systemRate = (systemCpuSeconds() - systemCpuWaitStart) / waitedAll;
+                outsideCpus = std::max(0.0, systemRate - processRate);
+                if (outsideCpus > 0.0) {
+                    const double spareForTrace = std::max(0.1, spareCpus - outsideCpus);
+                    boundSeconds = 10.0 * std::max(syncRetrace, syncRetraceCpu / spareForTrace) + observationWindow;
+                }
+            }
+        }
+    }
     const double completionSeconds = secondsSince(start);
     const bool completedLive = switchMs >= 0.0;
     std::printf("  60 Hz frames with nothing to trace: process CPU %.2f s per second of %u hardware threads; "
                 "%.2f CPUs left to the trace\n", pacedCpus, cpus, spareCpus);
     std::printf("  live re-trace completion %.3f s after %zu paced frames; bound %.3f s, ten times the trace's time %.3f s plus the observation window %.3f s (%.0f ms observing frames + %.0f ms leftover CPU) "
           "(synchronous re-trace %.3f s, %.3f CPU s)\n",
-          completionSeconds, pacedMs.size(), 10.0 * traceSeconds + observationWindow, traceSeconds, observationWindow, 2.0 * observeFrameMs, leftoverCpuMs, syncRetrace, syncRetraceCpu);
+          completionSeconds, pacedMs.size(), boundSeconds, traceSeconds, observationWindow, 2.0 * observeFrameMs, leftoverCpuMs, syncRetrace, syncRetraceCpu);
+    if (outsideCpus > 0.0) {
+        std::printf("  the host's other processes took %.2f of the %.2f CPUs the frames left; the bound uses the %.2f the trace could receive\n",
+                    outsideCpus, spareCpus, std::max(0.1, spareCpus - outsideCpus));
+    } else if (hostAttributed) {
+        std::printf("  the host's other processes took no measurable CPU over the wait; the bound stays at the %.2f CPUs the frames left\n", spareCpus);
+    }
     check(completedLive,
           "the overlay changes to the completed trace while frames continue at 60 Hz, within ten times the trace's time "
           "at the CPU that the frames leave it, plus the measured observation window");
