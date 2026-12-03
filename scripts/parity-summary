@@ -9,10 +9,6 @@
 # Case selection:
 #   - With case-id arguments, only those cases are expected and counted.
 #   - Without arguments, every parity/programs/*.dsl case is expected.
-#   - --shard I N (or --shard=I,N) selects shard I of N of the full
-#     alphabetical case list: a whole-corpus qualification can then run as
-#     bounded invocations whose shard boundaries follow the sorted case ids.
-#     --shard cannot be combined with case-id arguments.
 #
 # The rendering and comparison are the repository's own canonical sweep,
 # parity/sweep.sh, run fresh (goldens minted with the reference engine in the
@@ -67,13 +63,6 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-# ------------------------------------------------------------- arguments
-# --shard I N (or --shard=I,N): run shard I of N of the full alphabetical
-# case list, so a whole-corpus qualification fits callers that bound each
-# invocation. Shard sizes differ by at most one case and the boundaries
-# follow the sorted case ids, so every invocation of the same source selects
-# the same cases. Case-id arguments select cases directly and cannot be
-# combined with --shard.
 SHARD_I=""
 SHARD_N=""
 PASS_ARGS=()
@@ -119,11 +108,17 @@ if [ -n "$SHARD_I" ]; then
   shopt -u nullglob
   IFS=$'\n' all_cases=($(printf '%s\n' "${all_cases[@]}" | sort)); unset IFS
   total_cases=${#all_cases[@]}
-  shard_size=$(( (total_cases + SHARD_N - 1) / SHARD_N ))
-  shard_start=$(( (SHARD_I - 1) * shard_size ))
+  shard_base=$(( total_cases / SHARD_N ))
+  shard_rem=$(( total_cases % SHARD_N ))
+  if [ "$SHARD_I" -le "$shard_rem" ]; then
+    shard_size=$(( shard_base + 1 ))
+    shard_start=$(( (SHARD_I - 1) * (shard_base + 1) ))
+  else
+    shard_size=$shard_base
+    shard_start=$(( shard_rem * (shard_base + 1) + (SHARD_I - 1 - shard_rem) * shard_base ))
+  fi
   shard_end=$(( shard_start + shard_size ))
-  [ "$shard_end" -le "$total_cases" ] || shard_end=$total_cases
-  if [ "$shard_start" -ge "$shard_end" ]; then
+  if [ "$shard_size" -eq 0 ]; then
     echo "parity-summary: --shard $SHARD_I of $SHARD_N selects no cases (corpus has $total_cases)" >&2
     exit 2
   fi
