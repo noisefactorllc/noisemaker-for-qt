@@ -38,13 +38,13 @@
 // Parameters. The reference passes `params` as a plain object and reads it
 // with JavaScript semantics: `params.seed || 1` and
 // `params.density !== undefined ? params.density : <default>`. The port
-// reads the node's pass uniforms the same way (asyncInitParams()). An
+// builds those params the same way _compiledAsyncParams (fbe0ff3f) does
+// (asyncInitParams()): the node's compiled pass uniforms win over the host's
+// global uniforms, an effect default fills a param neither supplies, and an
 // automation descriptor is drawn from the param's definition default, as in
-// the reference. When neither seed nor density holds a
-// scalar, the reference never re-traces with the step values and keeps the
-// initAsyncEffects trace, which reads the pipeline's global uniforms; the
-// port does the same. Both re-trace whenever those values change, whichever
-// route changed them (applyStepParameterValues, setUniform, a new graph).
+// the reference (3bae8ea0). Both re-trace whenever those values change,
+// whichever route changed them (applyStepParameterValues, setUniform, a new
+// graph).
 
 #include <QJsonObject>
 #include <QSize>
@@ -79,8 +79,9 @@ QStringList asyncInitTextures(const QString& effectKey);
 QStringList asyncOverlayTextureIds(const Graph& graph);
 
 // The reference `params` object for the async node that owns `uniforms`
-// (the first pass of the node): the step values when seed or density holds
-// a scalar, otherwise `globalUniforms`.
+// (the first pass of the node), as _compiledAsyncParams (fbe0ff3f) builds
+// it: the node's compiled pass uniforms over `globalUniforms`, with an
+// automation descriptor drawn from the param's definition default.
 QJsonObject asyncInitParams(const QString& effectKey, const QJsonObject& uniforms,
                             const QJsonObject& globalUniforms);
 

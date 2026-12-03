@@ -143,10 +143,6 @@ double jsMax(double a, double b) {
     return std::max(a, b);
 }
 
-bool isScalar(const QJsonValue& value) {
-    return value.isDouble() || value.isString() || value.isBool();
-}
-
 const QString kOverlayTex = QStringLiteral("overlayTex");
 
 // shaders/effects/filter/fibers/definition.js asyncInit.
@@ -278,26 +274,25 @@ QStringList asyncInitTextures(const QString& effectKey) {
 QJsonObject asyncInitParams(const QString& effectKey, const QJsonObject& uniforms,
                             const QJsonObject& globalUniforms) {
     if (!hasAsyncInit(effectKey)) return {};
-    // reference checkAsyncRegen: only a scalar value of a non-alpha global
-    // triggers the re-trace with the step values. seed and density are the
-    // non-alpha globals of all three effects, and the only params they read.
+    // reference _compiledAsyncParams (fbe0ff3f): a node's compiled pass
+    // uniforms supply its params over the host's globalUniforms, with the
+    // effect's globals defaults as the last fallback, and _startAsyncInit
+    // draws an automation descriptor from the param's definition default
+    // (3bae8ea0). Node-compiled values win over host globals: setUniform()
+    // keeps both in sync for uniforms the host sets, and a node's own DSL
+    // arguments must not be clobbered by an unrelated global. seed and
+    // density are the non-alpha globals of all three effects, and the only
+    // params they read.
     const QStringList read = {QStringLiteral("seed"), QStringLiteral("density")};
-    bool stepValues = false;
-    for (const QString& name : read) {
-        if (isScalar(uniforms.value(name))) stepValues = true;
-    }
-    const QJsonObject& source = stepValues ? uniforms : globalUniforms;
-    // reference asyncInit draw params (3bae8ea0): an automation descriptor is drawn from
-    // the param's definition default, not from the descriptor.
     const double densityDefault = effectKey == QStringLiteral("filter.scratches") ? 0.3 : 0.5;
     QJsonObject params;
     for (const QString& name : read) {
-        const auto it = source.constFind(name);
-        if (it == source.constEnd()) continue;
-        if (it.value().isObject()) {
+        const QJsonValue compiled = uniforms.value(name);
+        const QJsonValue value = compiled.isUndefined() ? globalUniforms.value(name) : compiled;
+        if (value.isObject()) {
             params.insert(name, name == QStringLiteral("seed") ? 1.0 : densityDefault);
-        } else {
-            params.insert(name, it.value());
+        } else if (!value.isUndefined()) {
+            params.insert(name, value);
         }
     }
     return params;

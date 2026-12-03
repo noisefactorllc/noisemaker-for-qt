@@ -273,7 +273,7 @@ void testOverlays() {
 }
 
 // reference: `params.seed || 1`, `params.density !== undefined ? params.density : default`,
-// and checkAsyncRegen's scalar test.
+// _compiledAsyncParams (fbe0ff3f) and _startAsyncInit's automation default (3bae8ea0).
 void testParams() {
     const QSize size(64, 64);
     const QString fibers = QStringLiteral("filter.fibers");
@@ -307,8 +307,13 @@ void testParams() {
               == QJsonObject({{QStringLiteral("seed"), 3}, {QStringLiteral("density"), 0.2}}),
           "step values supply seed and density");
     const QJsonObject automated{{QStringLiteral("seed"), osc}, {QStringLiteral("density"), osc}};
-    check(nm::asyncInitParams(fibers, automated, globals) == QJsonObject({{QStringLiteral("seed"), 9}}),
-          "without a scalar seed or density the global uniforms supply them");
+    check(nm::asyncInitParams(fibers, automated, globals)
+              == QJsonObject({{QStringLiteral("seed"), 1}, {QStringLiteral("density"), 0.5}}),
+          "node-compiled automation draws the definition defaults, not a host global");
+    check(nm::asyncInitParams(fibers, QJsonObject{{QStringLiteral("seed"), 3}},
+                              QJsonObject{{QStringLiteral("density"), 0.8}})
+              == QJsonObject({{QStringLiteral("seed"), 3}, {QStringLiteral("density"), 0.8}}),
+          "a global supplies a param the node's pass uniforms lack");
     check(nm::asyncInitParams(QStringLiteral("synth.solid"), uniforms, globals).isEmpty(),
           "effects without asyncInit have no params");
 }
