@@ -9,6 +9,10 @@
 # Case selection:
 #   - With case-id arguments, only those cases are expected and counted.
 #   - Without arguments, every parity/programs/*.dsl case is expected.
+#   - --shard I N (or --shard=I,N) selects shard I of N of the full
+#     alphabetical case list: a whole-corpus qualification can then run as
+#     bounded invocations whose shard boundaries follow the sorted case ids.
+#     --shard cannot be combined with case-id arguments.
 #
 # The rendering and comparison are the repository's own canonical sweep,
 # parity/sweep.sh, run fresh (goldens minted with the reference engine in the
@@ -62,7 +66,72 @@
 #                        unset (0 opens a visible Chromium window).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CASE_ARGS="$*"
+
+# ------------------------------------------------------------- arguments
+# --shard I N (or --shard=I,N): run shard I of N of the full alphabetical
+# case list, so a whole-corpus qualification fits callers that bound each
+# invocation. Shard sizes differ by at most one case and the boundaries
+# follow the sorted case ids, so every invocation of the same source selects
+# the same cases. Case-id arguments select cases directly and cannot be
+# combined with --shard.
+SHARD_I=""
+SHARD_N=""
+PASS_ARGS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --shard)
+      if [ $# -lt 3 ]; then
+        echo "parity-summary: --shard needs two arguments: index and total" >&2
+        exit 2
+      fi
+      SHARD_I="$2"; SHARD_N="$3"; shift 3 ;;
+    --shard=*)
+      v="${1#--shard=}"
+      SHARD_I="${v%%,*}"; SHARD_N="${v#*,}"
+      if [ -z "$SHARD_I" ] || [ -z "$SHARD_N" ] || [ "$SHARD_I" = "$v" ]; then
+        echo "parity-summary: --shard=I,N needs an index and a total" >&2
+        exit 2
+      fi
+      shift ;;
+    *)
+      PASS_ARGS+=("$1"); shift ;;
+  esac
+done
+if [ -n "$SHARD_I" ] && [ ${#PASS_ARGS[@]} -gt 0 ]; then
+  echo "parity-summary: --shard cannot be combined with case-id arguments" >&2
+  exit 2
+fi
+if [ -n "$SHARD_I" ]; then
+  case "$SHARD_I$SHARD_N" in
+    *[!0-9]*)
+      echo "parity-summary: --shard index and total must be integers" >&2
+      exit 2 ;;
+  esac
+  if [ "$SHARD_I" -lt 1 ] || [ "$SHARD_N" -lt 1 ] || [ "$SHARD_I" -gt "$SHARD_N" ]; then
+    echo "parity-summary: --shard index must be within 1..total" >&2
+    exit 2
+  fi
+  shopt -s nullglob
+  all_cases=()
+  for f in "$ROOT"/parity/programs/*.dsl; do
+    all_cases+=("$(basename "$f" .dsl)")
+  done
+  shopt -u nullglob
+  IFS=$'\n' all_cases=($(printf '%s\n' "${all_cases[@]}" | sort)); unset IFS
+  total_cases=${#all_cases[@]}
+  shard_size=$(( (total_cases + SHARD_N - 1) / SHARD_N ))
+  shard_start=$(( (SHARD_I - 1) * shard_size ))
+  shard_end=$(( shard_start + shard_size ))
+  [ "$shard_end" -le "$total_cases" ] || shard_end=$total_cases
+  if [ "$shard_start" -ge "$shard_end" ]; then
+    echo "parity-summary: --shard $SHARD_I of $SHARD_N selects no cases (corpus has $total_cases)" >&2
+    exit 2
+  fi
+  echo "[SHARD] $SHARD_I of $SHARD_N: cases $((shard_start + 1))..$shard_end of $total_cases" >&2
+  PASS_ARGS=("${all_cases[@]:$shard_start:shard_size}")
+fi
+CASE_ARGS="${PASS_ARGS[*]:-}"
+set -- ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
 TOL="2.001"          # compare.py float round-trip: accepts true diffs <=2, rejects >=3
 SSIM_MIN="0.98"
 
