@@ -8,10 +8,12 @@
 //
 // Reference lifecycle (shaders/src/runtime/pipeline.js): initAsyncEffects()
 // runs every asyncInit after texture allocation (resize, compile,
-// recompile) with params = {...globalUniforms}, and checkAsyncRegen()
-// re-runs one node, 300 ms after a change, with the step's own parameter
-// values. The trace is progressive: the canvas is uploaded after every
-// third worm, so a reader sees a partial overlay until the trace completes.
+// recompile) with the node's _compiledAsyncParams(pass, effectDef) -- its
+// compiled pass uniforms, with the effect's globals defaults as the last
+// fallback -- and checkAsyncRegen() re-runs one node, 300 ms after a
+// change, with the step's own parameter values. The trace is progressive:
+// the canvas is uploaded after every third worm, so a reader sees a
+// partial overlay until the trace completes.
 //
 // The port generates the quiescent state: the overlay the reference shows
 // once the step values have been applied and the trace has finished. By
