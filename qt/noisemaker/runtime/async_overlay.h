@@ -39,10 +39,10 @@
 // with JavaScript semantics: `params.seed || 1` and
 // `params.density !== undefined ? params.density : <default>`. The port
 // builds those params the same way _compiledAsyncParams (fbe0ff3f) does
-// (asyncInitParams()): the node's compiled pass uniforms win over the host's
-// global uniforms, an effect default fills a param neither supplies, and an
-// automation descriptor is drawn from the param's definition default, as in
-// the reference (3bae8ea0). Both re-trace whenever those values change,
+// (asyncInitParams()): the node's compiled pass uniforms supply the value,
+// an effect default fills a missing or null uniform, and an automation
+// descriptor is drawn from the param's definition default, as in the
+// reference (3bae8ea0). Both re-trace whenever those values change,
 // whichever route changed them (applyStepParameterValues, setUniform, a new
 // graph).
 
@@ -80,10 +80,9 @@ QStringList asyncOverlayTextureIds(const Graph& graph);
 
 // The reference `params` object for the async node that owns `uniforms`
 // (the first pass of the node), as _compiledAsyncParams (fbe0ff3f) builds
-// it: the node's compiled pass uniforms over `globalUniforms`, with an
-// automation descriptor drawn from the param's definition default.
-QJsonObject asyncInitParams(const QString& effectKey, const QJsonObject& uniforms,
-                            const QJsonObject& globalUniforms);
+// it: the node's compiled pass uniforms supply the value, and an automation
+// descriptor or a missing uniform draws the param's definition default.
+QJsonObject asyncInitParams(const QString& effectKey, const QJsonObject& uniforms);
 
 // Runs the port of `effectKey`'s asyncInit on `canvas`, which the caller
 // sizes to the render size. `onUpdate(name)` is called wherever the
@@ -129,8 +128,9 @@ public:
     // mode a node keeps its previous overlay while its new trace runs, and
     // shows a transparent overlay before its first trace at the current
     // size completes. The Backend's GL context must be current. Returns the
-    // number of overlays uploaded from completed traces.
-    int sync(Backend& backend, const Graph& graph, QSize size, const QJsonObject& globalUniforms);
+    // number of overlays uploaded from completed traces. The node's
+    // compiled pass uniforms decide the trace's params (asyncInitParams()).
+    int sync(Backend& backend, const Graph& graph, QSize size);
 
     // Budget background work during rendering. These calls never wait for
     // a worker. endRender() carries shared credit and wakes paused jobs.

@@ -2761,7 +2761,7 @@ void Backend::renderInternal(
     // overlay textures of asyncInit effects, traced to completion before the
     // passes that sample them, or on worker threads in the background mode
     // (async_overlay.h explains both).
-    asyncOverlays().sync(*this, effectiveGraph, m_size, m_globalUniforms);
+    asyncOverlays().sync(*this, effectiveGraph, m_size);
 
     m_time = t;
     m_currentRenderSurface = effectiveGraph.renderSurface;

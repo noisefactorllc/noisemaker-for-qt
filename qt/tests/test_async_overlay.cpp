@@ -302,19 +302,17 @@ void testParams() {
 
     const QJsonObject uniforms{{QStringLiteral("seed"), 3}, {QStringLiteral("density"), 0.2},
                                {QStringLiteral("alpha"), 0.5}, {QStringLiteral("color"), QJsonArray{0, 0, 0}}};
-    const QJsonObject globals{{QStringLiteral("seed"), 9}, {QStringLiteral("time"), 0.25}};
-    check(nm::asyncInitParams(fibers, uniforms, globals)
+    check(nm::asyncInitParams(fibers, uniforms)
               == QJsonObject({{QStringLiteral("seed"), 3}, {QStringLiteral("density"), 0.2}}),
           "step values supply seed and density");
     const QJsonObject automated{{QStringLiteral("seed"), osc}, {QStringLiteral("density"), osc}};
-    check(nm::asyncInitParams(fibers, automated, globals)
+    check(nm::asyncInitParams(fibers, automated)
               == QJsonObject({{QStringLiteral("seed"), 1}, {QStringLiteral("density"), 0.5}}),
           "node-compiled automation draws the definition defaults, not a host global");
-    check(nm::asyncInitParams(fibers, QJsonObject{{QStringLiteral("seed"), 3}},
-                              QJsonObject{{QStringLiteral("density"), 0.8}})
-              == QJsonObject({{QStringLiteral("seed"), 3}, {QStringLiteral("density"), 0.8}}),
-          "a global supplies a param the node's pass uniforms lack");
-    check(nm::asyncInitParams(QStringLiteral("synth.solid"), uniforms, globals).isEmpty(),
+    check(nm::asyncInitParams(fibers, QJsonObject{{QStringLiteral("seed"), 3}})
+              == QJsonObject({{QStringLiteral("seed"), 3}, {QStringLiteral("density"), 0.5}}),
+          "a missing node uniform draws the effect's globals default, not a host global");
+    check(nm::asyncInitParams(QStringLiteral("synth.solid"), uniforms).isEmpty(),
           "effects without asyncInit have no params");
 }
 
@@ -325,24 +323,24 @@ void testSync(nm::EffectRegistry& registry) {
         QStringLiteral("search filter, synth\nsolid(color: #000000).fibers(density: 1).write(o0)\nrender(o0)"), registry);
     nm::AsyncOverlays overlays;
     const QSize size(64, 64);
-    const int first = overlays.sync(backend, graph, size, {});
-    const int again = overlays.sync(backend, graph, size, {});
+    const int first = overlays.sync(backend, graph, size);
+    const int again = overlays.sync(backend, graph, size);
     check(first == 1 && again == 0 && overlays.textureIds() == QStringList{QStringLiteral("node_1_overlayTex")},
           "sync generates node_1_overlayTex once and keeps it while nothing changes");
 
     backend.applyStepParameterValues(graph, registry,
         QJsonObject{{QStringLiteral("step_1"), QJsonObject{{QStringLiteral("alpha"), 0.9}}}});
-    const int afterAlpha = overlays.sync(backend, graph, size, {});
+    const int afterAlpha = overlays.sync(backend, graph, size);
     backend.applyStepParameterValues(graph, registry,
         QJsonObject{{QStringLiteral("step_1"), QJsonObject{{QStringLiteral("seed"), 7}}}});
-    const int afterSeed = overlays.sync(backend, graph, size, {});
-    const int afterSize = overlays.sync(backend, graph, QSize(32, 32), {});
+    const int afterSeed = overlays.sync(backend, graph, size);
+    const int afterSize = overlays.sync(backend, graph, QSize(32, 32));
     check(afterAlpha == 0 && afterSeed == 1 && afterSize == 1,
           "alpha does not regenerate; seed and the render size do");
 
     const nm::Graph plain = nm::compileGraph(
         QStringLiteral("search synth\nsolid(color: #000000).write(o0)\nrender(o0)"), registry);
-    const int none = overlays.sync(backend, plain, size, {});
+    const int none = overlays.sync(backend, plain, size);
     check(none == 0 && overlays.textureIds().isEmpty(), "a graph without the node drops its overlay texture");
 }
 
@@ -461,7 +459,7 @@ void testHostOverlay(nm::EffectRegistry& registry) {
           "a host texture set before the first render replaces the traced overlay");
 
     nm::AsyncOverlays overlays;
-    check(overlays.sync(backend, graph, size, {}) == 0 && overlays.textureIds().isEmpty(),
+    check(overlays.sync(backend, graph, size) == 0 && overlays.textureIds().isEmpty(),
           "AsyncOverlays neither generates nor keeps a node whose texture the host supplies");
 
     backend.applyStepParameterValues(graph, registry,

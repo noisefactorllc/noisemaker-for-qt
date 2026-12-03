@@ -271,27 +271,26 @@ QStringList asyncInitTextures(const QString& effectKey) {
     return {kOverlayTex};
 }
 
-QJsonObject asyncInitParams(const QString& effectKey, const QJsonObject& uniforms,
-                            const QJsonObject& globalUniforms) {
+QJsonObject asyncInitParams(const QString& effectKey, const QJsonObject& uniforms) {
     if (!hasAsyncInit(effectKey)) return {};
     // reference _compiledAsyncParams (fbe0ff3f): a node's compiled pass
-    // uniforms supply its params over the host's globalUniforms, with the
-    // effect's globals defaults as the last fallback, and _startAsyncInit
-    // draws an automation descriptor from the param's definition default
-    // (3bae8ea0). Node-compiled values win over host globals: setUniform()
-    // keeps both in sync for uniforms the host sets, and a node's own DSL
-    // arguments must not be clobbered by an unrelated global. seed and
-    // density are the non-alpha globals of all three effects, and the only
-    // params they read.
+    // uniforms supply its params, with the effect's globals defaults as the
+    // last fallback, and _startAsyncInit draws an automation descriptor from
+    // the param's definition default (3bae8ea0). Node-compiled values win
+    // over host globals: setUniform() keeps both in sync for uniforms the
+    // host sets, and a node's own DSL arguments must not be clobbered by an
+    // unrelated global. seed and density are the non-alpha globals of all
+    // three effects, and the only params they read.
     const QStringList read = {QStringLiteral("seed"), QStringLiteral("density")};
     const double densityDefault = effectKey == QStringLiteral("filter.scratches") ? 0.3 : 0.5;
     QJsonObject params;
     for (const QString& name : read) {
-        const QJsonValue compiled = uniforms.value(name);
-        const QJsonValue value = compiled.isUndefined() ? globalUniforms.value(name) : compiled;
-        if (value.isObject()) {
+        const QJsonValue value = uniforms.value(name);
+        // `?? spec.default` also takes the default for null, as JavaScript
+        // does; an object is an automation descriptor (3bae8ea0).
+        if (value.isObject() || value.isUndefined() || value.isNull()) {
             params.insert(name, name == QStringLiteral("seed") ? 1.0 : densityDefault);
-        } else if (!value.isUndefined()) {
+        } else {
             params.insert(name, value);
         }
     }
@@ -525,7 +524,7 @@ void AsyncOverlays::retire(std::unique_ptr<Job> job) {
     m_retired.push_back(std::move(job));
 }
 
-int AsyncOverlays::sync(Backend& backend, const Graph& graph, QSize size, const QJsonObject& globalUniforms) {
+int AsyncOverlays::sync(Backend& backend, const Graph& graph, QSize size) {
     // Cancelled traces that have ended: released, not joined (Job).
     for (std::unique_ptr<Job>& job : m_retired) {
         if (job->done.load(std::memory_order_acquire)) job->release();
@@ -554,7 +553,7 @@ int AsyncOverlays::sync(Backend& backend, const Graph& graph, QSize size, const 
         if (hostSupplied) continue;
 
         current.insert(pass.nodeId);
-        const QJsonObject params = asyncInitParams(pass.effectKey, pass.uniforms, globalUniforms);
+        const QJsonObject params = asyncInitParams(pass.effectKey, pass.uniforms);
         Node& node = m_nodes[pass.nodeId];
         bool uploaded = !node.textureIds.isEmpty();
         for (const QString& texId : textureIds) uploaded = uploaded && backend.hasGeneratedTexture(texId);
