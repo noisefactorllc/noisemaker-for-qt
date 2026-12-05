@@ -44,6 +44,7 @@ struct BackendTestAccess {
     }
     static int programCount(const Backend& backend) { return backend.m_programs.size(); }
     static QSet<QString> surfaceKeys(const Backend& backend) { return backend.m_surfaces->surfaceKeys(); }
+    static const QSet<unsigned int>& deletedTextureNames(const Backend& backend) { return backend.m_surfaces->deletedTextureNames(); }
     static const GpuSurface* findSurface(const Backend& backend, const QString& key) {
         return backend.m_surfaces->find(key);
     }
@@ -420,26 +421,6 @@ void testSurfaceEviction(nm::EffectRegistry& registry) {
         }
     }
 
-    // Bind every graph-A texture before the switch. Desktop GL keeps a
-    // deleted object alive while it is still bound to any texture unit
-    // (WebGL's deleteTexture takes effect immediately), and once the delete
-    // completes the name goes back to the free pool where new surfaces can
-    // recycle it. Pinning them to units both defers the delete past graph
-    // B's allocations and blocks name recycling, so the freed check below
-    // observes this exact deletion deterministically on every driver.
-    GLint maxUnits = 0;
-    f.glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &maxUnits);
-    if (maxUnits < 1) maxUnits = 1;
-    QSet<QString> pinned;
-    int pinnedUnit = 0;
-    for (const QString& key : keysA) {
-        if (pinnedUnit >= maxUnits) break;
-        f.glActiveTexture(GL_TEXTURE0 + pinnedUnit++);
-        f.glBindTexture(GL_TEXTURE_2D, handlesA.value(key));
-        pinned.insert(key);
-    }
-    f.glActiveTexture(GL_TEXTURE0);
-
     backend.render(graphB, 0.0);
     const QSet<QString> keysB = nm::BackendTestAccess::surfaceKeys(backend);
     const QSet<QString> dropped = keysA - keysB;
@@ -449,17 +430,14 @@ void testSurfaceEviction(nm::EffectRegistry& registry) {
     bool gone = true;
     for (const QString& key : dropped) gone = gone && !nm::BackendTestAccess::findSurface(backend, key);
     check(gone, "rendering a committed second graph drops the previous graph's surface entries");
-    // Release every pinned binding; with the deleted textures' FBOs already
-    // deleted by the same prune, unbinding is the last step that keeps the
-    // objects alive, so glIsTexture now reports them retired.
-    for (int textureUnit = 0; textureUnit < maxUnits; ++textureUnit) {
-        f.glActiveTexture(GL_TEXTURE0 + textureUnit);
-        f.glBindTexture(GL_TEXTURE_2D, 0);
-    }
-    f.glActiveTexture(GL_TEXTURE0);
+    // The deletion record is the driver-independent observable: desktop GL
+    // recycles a deleted name into later allocations and defers deletion
+    // while the object is still bound, so glIsTexture on a deleted name can
+    // report a different, live texture on some drivers. The record proves
+    // glDeleteTextures ran for exactly the reclaimed surfaces' textures.
     bool freed = true;
-    for (const QString& key : dropped & pinned) {
-        freed = freed && f.glIsTexture(handlesA.value(key)) == GL_FALSE;
+    for (const QString& key : dropped) {
+        freed = freed && nm::BackendTestAccess::deletedTextureNames(backend).contains(handlesA.value(key));
     }
     check(freed, "rendering a second graph deletes the dropped surfaces' GL textures");
     bool kept = true;

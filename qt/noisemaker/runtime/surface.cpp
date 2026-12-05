@@ -408,6 +408,7 @@ GpuSurface SurfaceCache::createSurface(int width, int height, const QString& for
         m_gl->glBindFramebuffer(GL_FRAMEBUFFER, 0);
         m_gl->glDeleteFramebuffers(1, &fbo);
         m_gl->glDeleteTextures(1, &texture);
+        m_deletedTextureNames.insert(texture);
         throw std::runtime_error(
             QStringLiteral("nm::SurfaceCache: incomplete framebuffer (status 0x%1) for a %2x%3 '%4' surface")
                 .arg(static_cast<uint>(fboStatus), 0, 16)
@@ -491,6 +492,7 @@ GpuSurface& SurfaceCache::getOrCreate(const QString& cacheKey, const ResolvedSpe
                 }
             }
             m_gl->glDeleteTextures(1, &it->texture);
+            m_deletedTextureNames.insert(it->texture);
             it->texture = 0;
         }
         it.value() = createSurface(spec.width, spec.height, spec.format);
@@ -533,6 +535,7 @@ bool SurfaceCache::releaseSurface(const QString& key) {
             }
         }
         m_gl->glDeleteTextures(1, &oldTex);
+        m_deletedTextureNames.insert(oldTex);
     }
     m_surfaces.erase(it);
     return true;
@@ -659,6 +662,7 @@ void SurfaceCache::releaseAll() {
     for (auto it = m_surfaces.begin(); it != m_surfaces.end(); ++it) {
         m_gl->glDeleteFramebuffers(1, &it->fbo);
         m_gl->glDeleteTextures(1, &it->texture);
+        m_deletedTextureNames.insert(it->texture);
     }
     m_surfaces.clear();
     for (auto it = m_mrtFbos.begin(); it != m_mrtFbos.end(); ++it) {

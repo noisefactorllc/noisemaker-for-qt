@@ -111,6 +111,12 @@ public:
     const GpuSurface* find(const QString& texId) const;
     // Cache keys presently held (reference `pipeline.surfaces` keys).
     QSet<QString> surfaceKeys() const;
+    // Texture names this cache has passed to glDeleteTextures. Desktop GL
+    // recycles a deleted name into later allocations, so glIsTexture on a
+    // deleted name can observe a different, live texture; this record is the
+    // driver-independent proof that reclamation called glDeleteTextures for
+    // exactly the surfaces it dropped.
+    const QSet<unsigned int>& deletedTextureNames() const { return m_deletedTextureNames; }
 
     // Destroys the cached surface for `key`: deletes its GL texture, its FBO
     // and depth attachment, and every cached MRT framebuffer that references
@@ -171,6 +177,7 @@ private:
     QOpenGLFunctions_4_1_Core* m_gl;
     QHash<QString, GpuSurface> m_surfaces;
     QHash<QString, unsigned int> m_mrtFbos;
+    QSet<unsigned int> m_deletedTextureNames;
     DiagnosticCollector m_diagnostics;
     QSet<QString> m_warnedDimensionFallbacks;
     QSet<QString> m_warnedFormatFallbacks;
