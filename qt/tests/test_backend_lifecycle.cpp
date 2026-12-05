@@ -429,6 +429,17 @@ void testSurfaceEviction(nm::EffectRegistry& registry) {
     bool gone = true;
     for (const QString& key : dropped) gone = gone && !nm::BackendTestAccess::findSurface(backend, key);
     check(gone, "rendering a committed second graph drops the previous graph's surface entries");
+    // Desktop-GL deletion is deferred while a texture is still bound to a
+    // texture unit (WebGL's deleteTexture takes effect immediately; desktop
+    // GL keeps the object alive until every unit releases it). Unbind every
+    // unit so the freed check below observes the deletion itself.
+    GLint maxUnits = 0;
+    f.glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &maxUnits);
+    for (int textureUnit = 0; textureUnit < maxUnits; ++textureUnit) {
+        f.glActiveTexture(GL_TEXTURE0 + textureUnit);
+        f.glBindTexture(GL_TEXTURE_2D, 0);
+    }
+    f.glActiveTexture(GL_TEXTURE0);
     bool freed = true;
     for (const QString& key : dropped) {
         freed = freed && f.glIsTexture(handlesA.value(key)) == GL_FALSE;
