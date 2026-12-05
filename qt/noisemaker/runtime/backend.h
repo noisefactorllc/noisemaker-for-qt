@@ -440,6 +440,12 @@ private:
         const Graph& graph,
         double t,
         std::optional<double> presentationTimestamp);
+    // reference compiler.js swapGraph catch (0c96a71a): a failed candidate
+    // hands the accepted records back and reclaims what the candidate
+    // allocated. No-op unless a swap is in flight (m_swapInFlight); the
+    // successful path clears that flag when it retires the previous
+    // graph's resources.
+    void rollbackSwap();
     GpuSurface& resolveInputSurface(const Graph& graph, const QString& texId);
     GpuSurface& resolveOutputSurface(const Graph& graph, const QString& texId);
     // reference Pipeline.collectGraphTextureIds (0c96a71a): the SurfaceCache
@@ -476,6 +482,14 @@ private:
     // Pipeline.collectGraphTextureIds); the previous set's stale keys are
     // reclaimed when the committed graph changes (pruneReplacedResources).
     QSet<QString> m_activeSurfaceKeys;
+    // A graph swap in flight (reference compiler.js swapGraph parking): the
+    // accepted resources of the previous graph are recorded here and only
+    // retired after the candidate's first frame executes; a failed candidate
+    // pass rolls the records back instead (rollbackSwap).
+    bool m_swapInFlight = false;
+    QSet<QString> m_swapPreviousProgramKeys;
+    QSet<QString> m_swapPreviousSurfaceKeys;
+    QSet<QString> m_swapPreviousCacheKeys;
     std::unique_ptr<SurfaceCache> m_surfaces;   // texId -> GpuSurface registry
     QString m_currentRenderSurface;             // last graph.renderSurface seen by render()
     double m_time = 0.0;

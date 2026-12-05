@@ -111,12 +111,6 @@ public:
     const GpuSurface* find(const QString& texId) const;
     // Cache keys presently held (reference `pipeline.surfaces` keys).
     QSet<QString> surfaceKeys() const;
-    // Texture names this cache has passed to glDeleteTextures. Desktop GL
-    // recycles a deleted name into later allocations, so glIsTexture on a
-    // deleted name can observe a different, live texture; this record is the
-    // driver-independent proof that reclamation called glDeleteTextures for
-    // exactly the surfaces it dropped.
-    const QSet<unsigned int>& deletedTextureNames() const { return m_deletedTextureNames; }
 
     // Destroys the cached surface for `key`: deletes its GL texture, its FBO
     // and depth attachment, and every cached MRT framebuffer that references
@@ -150,6 +144,17 @@ public:
     // must be current.
     void releaseAll();
 
+    // reference compiler.js swapGraph parking (0c96a71a): while a graph
+    // swap's candidate runs, a reshape of an accepted surface parks the
+    // accepted record (its GL texture and FBO stay alive) instead of
+    // destroying it in place; a refused swap hands the same handle and
+    // contents back (rollbackSwapParked / restoreParked), a committed swap
+    // destroys the parked record for real (destroySwapParked).
+    void beginSwapParking(const QSet<QString>& acceptedKeys);
+    void endSwapParking();
+    void rollbackSwapParked();
+    void destroySwapParked();
+
     // Structured diagnostics recorded (rather than thrown) by this cache:
     // deduplicated ERR_DIMENSION_FALLBACK / ERR_UNKNOWN_FORMAT_FALLBACK
     // records for the historically-silent unknown-dimension and
@@ -163,6 +168,7 @@ public:
     }
 
 private:
+    friend struct BackendTestAccess;
     struct ResolvedSpec {
         int width;
         int height;
@@ -173,11 +179,15 @@ private:
                               const QJsonObject& mergedUniforms);
     GpuSurface createSurface(int width, int height, const QString& format);
     GpuSurface& getOrCreate(const QString& cacheKey, const ResolvedSpec& spec);
+    void destroyRecord(const GpuSurface& surface);
 
     QOpenGLFunctions_4_1_Core* m_gl;
     QHash<QString, GpuSurface> m_surfaces;
     QHash<QString, unsigned int> m_mrtFbos;
     QSet<unsigned int> m_deletedTextureNames;
+    bool m_parkEnabled = false;
+    QSet<QString> m_parkAcceptedKeys;
+    QHash<QString, GpuSurface> m_parked;
     DiagnosticCollector m_diagnostics;
     QSet<QString> m_warnedDimensionFallbacks;
     QSet<QString> m_warnedFormatFallbacks;

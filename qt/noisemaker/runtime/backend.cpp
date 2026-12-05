@@ -2779,40 +2779,34 @@ void Backend::renderInternal(
         m_warnedMrtDemotion = true;
     }
 
-    // reference Pipeline.compilePrograms commit: the rendered graph is the
-    // committed candidate; releasing the programs the previous graph left
-    // behind frees their uniform-block buffers too (releaseProgram()).
+    // reference compiler.js swapGraph (0c96a71a): a graph swap parks the
+    // accepted programs and surfaces while the candidate rebuilds, and only
+    // after the candidate's allocations and execution succeed does the swap
+    // retire what the previous graph owned and the new one does not
+    // (pruneReplacedResources / pruneUnreferencedPrograms). The commit below
+    // therefore records the swap instead of deleting: the reclamation runs
+    // after this frame's passes execute (the success prune below), and a
+    // failed candidate pass rolls the records back (rollbackSwap), so a
+    // failed swap leaves the accepted resources intact.
     QSet<QString> activeKeys;
     for (const Pass& pass : effectiveGraph.passes) {
         activeKeys.insert(programCacheKey(pass));
     }
-    if (activeKeys != m_activeProgramKeys) {
-        for (auto it = m_programs.begin(); it != m_programs.end();) {
-            if (!activeKeys.contains(it.key())) {
-                releaseProgram(*it);
-                it = m_programs.erase(it);
-            } else {
-                ++it;
-            }
-        }
-        m_activeProgramKeys = activeKeys;
-    }
-
-    // reference Pipeline.pruneReplacedResources + _activeSurfaceNames
-    // (0c96a71a): the rendered graph is the committed candidate; when the
-    // committed graph changes, reclaim the GPU surfaces the previous graph
-    // owned and this one does not. Only keys in the previous graph's
-    // collectGraphTextureIds() are candidates, so host-owned textures
-    // (external inputs, the MIDI grid, mesh data, the async overlays) are
-    // never touched, and a surface the new graph keeps preserves its
-    // contents (matching getOrCreate's matching-allocation reuse).
     const QSet<QString> activeSurfaceKeys = collectGraphTextureIds(effectiveGraph);
-    if (!m_activeSurfaceKeys.isEmpty() && m_activeSurfaceKeys != activeSurfaceKeys) {
-        for (const QString& key : m_activeSurfaceKeys) {
-            if (!activeSurfaceKeys.contains(key)) m_surfaces->releaseSurface(key);
-        }
+    m_swapInFlight = activeKeys != m_activeProgramKeys
+        || (!m_activeSurfaceKeys.isEmpty() && m_activeSurfaceKeys != activeSurfaceKeys);
+    if (m_swapInFlight) {
+        m_swapPreviousProgramKeys = m_activeProgramKeys;
+        m_swapPreviousSurfaceKeys = m_activeSurfaceKeys;
+        m_swapPreviousCacheKeys = m_surfaces ? m_surfaces->surfaceKeys() : QSet<QString>();
+        m_activeProgramKeys = activeKeys;
+        m_activeSurfaceKeys = activeSurfaceKeys;
+        if (m_surfaces) m_surfaces->beginSwapParking(m_swapPreviousSurfaceKeys);
     }
-    m_activeSurfaceKeys = activeSurfaceKeys;
+    // rollbackSwap() no-ops once the success prune below retires the swap;
+    // if a pass throws first, scope exit rolls the swap back before the
+    // exception leaves render().
+    const auto rollbackSwapOnFailure = qScopeGuard([this]() noexcept { rollbackSwap(); });
 
     // reference Pipeline.render: t is normalized and wraps, so a backwards
     // step crosses the end of the normalized loop.
@@ -2850,6 +2844,32 @@ void Backend::renderInternal(
         }
     }
 
+    // reference swapGraph success path (0c96a71a): the candidate executed,
+    // so retire the previous graph's resources the new graph does not own --
+    // pruneUnreferencedPrograms(newGraph) and pruneReplacedResources(
+    // previousTextureIds), deferred from the commit above to here so a
+    // failed candidate pass never reaches them.
+    if (m_swapInFlight) {
+        m_swapInFlight = false;
+        if (m_surfaces) {
+            m_surfaces->endSwapParking();
+            m_surfaces->destroySwapParked();
+        }
+        for (auto it = m_programs.begin(); it != m_programs.end();) {
+            if (!m_activeProgramKeys.contains(it.key())) {
+                releaseProgram(*it);
+                it = m_programs.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (m_surfaces && !m_swapPreviousSurfaceKeys.isEmpty()) {
+            for (const QString& key : m_swapPreviousSurfaceKeys) {
+                if (!m_activeSurfaceKeys.contains(key)) m_surfaces->releaseSurface(key);
+            }
+        }
+    }
+
     m_pingpong.endFrame();
     m_gl->glFlush();
     if (const GpuSurface* surface = currentRenderSurface()) {
@@ -2861,6 +2881,33 @@ void Backend::renderInternal(
         m_sinkManager.submit(*surface, *presentationTimestamp);
     }
     ++m_frameIndex;
+}
+
+void Backend::rollbackSwap() {
+    if (!m_swapInFlight) return;
+    m_swapInFlight = false;
+    m_activeProgramKeys = m_swapPreviousProgramKeys;
+    m_activeSurfaceKeys = m_swapPreviousSurfaceKeys;
+    if (m_surfaces) {
+        m_surfaces->endSwapParking();
+        m_surfaces->rollbackSwapParked();
+        // reference swapGraph catch: pruneReplacedResources(addedTextureIds)
+        // reclaims exactly what the candidate allocated; the accepted cache
+        // keys survive untouched.
+        const QSet<QString> added = m_surfaces->surfaceKeys() - m_swapPreviousCacheKeys;
+        for (const QString& key : added) m_surfaces->releaseSurface(key);
+    }
+    // reference swapGraph catch: pruneUnreferencedPrograms(previousGraph)
+    // drops the candidate programs; programs the accepted graph shares with
+    // the candidate survive.
+    for (auto it = m_programs.begin(); it != m_programs.end();) {
+        if (!m_swapPreviousProgramKeys.contains(it.key())) {
+            releaseProgram(*it);
+            it = m_programs.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 std::function<void()> Backend::addSink(const std::shared_ptr<OutputSink>& sink) {

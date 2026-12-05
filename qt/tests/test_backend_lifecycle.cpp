@@ -44,7 +44,9 @@ struct BackendTestAccess {
     }
     static int programCount(const Backend& backend) { return backend.m_programs.size(); }
     static QSet<QString> surfaceKeys(const Backend& backend) { return backend.m_surfaces->surfaceKeys(); }
-    static const QSet<unsigned int>& deletedTextureNames(const Backend& backend) { return backend.m_surfaces->deletedTextureNames(); }
+    static const QSet<unsigned int>& deletedTextureNames(const Backend& backend) {
+        return backend.m_surfaces->m_deletedTextureNames;
+    }
     static const GpuSurface* findSurface(const Backend& backend, const QString& key) {
         return backend.m_surfaces->find(key);
     }
@@ -379,6 +381,72 @@ void testProgramRollback(nm::EffectRegistry&) {
             && f.glIsTexture(s->texture) == GL_TRUE;
     }
     check(surfacesLive, "the accepted graph's surfaces survive the rejected recompile");
+    // reference swapGraph's failure path (0c96a71a) also covers a candidate
+    // that fails mid-render: the swap records the reclamation at commit and
+    // runs it only after the candidate's passes execute, so a pass that
+    // throws leaves the accepted graph's resources intact and the
+    // candidate's additions reclaimed.
+    const nm::Graph graphLateFailure = nm::compileGraph(QStringLiteral(
+        "search synth, filter\n"
+        "solid(color: #ff0000).write(o2)\n"
+        "noise(seed: 6).blur().write(o0)\n"
+        "render(o0)"), copiedRegistry);
+    bool renderThrew = false;
+    try {
+        backend.render(graphLateFailure, 0.0);
+    } catch (const std::exception&) {
+        renderThrew = true;
+    }
+    check(renderThrew, "a candidate whose later pass cannot compile fails the render");
+    check(nm::BackendTestAccess::surfaceKeys(backend) == acceptedSurfaceKeys,
+          "a failed candidate render leaves the accepted graph's surface set");
+    bool handlesUnchanged = true;
+    for (const QString& key : acceptedSurfaceKeys) {
+        const nm::GpuSurface* s = nm::BackendTestAccess::findSurface(backend, key);
+        handlesUnchanged = handlesUnchanged && s != nullptr
+            && s->texture == acceptedSurfaceHandles.value(key);
+    }
+    check(handlesUnchanged, "a failed candidate render preserves the accepted surfaces' textures");
+    bool programsLive = true;
+    for (unsigned int handle : acceptedHandles) {
+        programsLive = programsLive && f.glIsProgram(handle) == GL_TRUE;
+    }
+    check(programsLive, "a failed candidate render preserves the accepted programs");
+    bool rerenderThrew = false;
+    try {
+        backend.render(graphAccepted, 0.5);
+    } catch (const std::exception&) {
+        rerenderThrew = true;
+    }
+    check(!rerenderThrew, "the accepted graph renders after the failed candidate render");
+    // reference lifecycle test 'a swap refused mid-rebuild restores the
+    // accepted graph and its GPU resources' (0c96a71a): the candidate
+    // re-specs an accepted surface at a smaller size (the pointsEmit state
+    // globals are stateSize-sized) before a later pass throws; the parked
+    // accepted records must come back with the same handles, and the
+    // candidate's additions must be reclaimed.
+    const nm::Graph graphReshape = nm::compileGraph(QStringLiteral(
+        "search synth, render, points, filter\n"
+        "noise(seed: 5).pointsEmit(stateSize: x64).write(o0)\n"
+        "noise(seed: 6).blur().write(o1)\n"
+        "render(o1)"), copiedRegistry);
+    bool reshapeThrew = false;
+    try {
+        backend.render(graphReshape, 0.0);
+    } catch (const std::exception&) {
+        reshapeThrew = true;
+    }
+    check(reshapeThrew, "the reshaping candidate's late pass fails the render");
+    check(nm::BackendTestAccess::surfaceKeys(backend) == acceptedSurfaceKeys,
+          "a failed reshaping candidate leaves the accepted graph's surface set");
+    bool reshapedHandlesUnchanged = true;
+    for (const QString& key : acceptedSurfaceKeys) {
+        const nm::GpuSurface* s = nm::BackendTestAccess::findSurface(backend, key);
+        reshapedHandlesUnchanged = reshapedHandlesUnchanged && s != nullptr
+            && s->texture == acceptedSurfaceHandles.value(key);
+    }
+    check(reshapedHandlesUnchanged,
+          "a failed reshaping candidate hands the accepted surfaces back with the same handles");
     check(f.glGetError() == GL_NO_ERROR, "the rejected recompile leaves no GL error");
     check(QOpenGLContext::currentContext() == &context, "the host context stays current");
     context.doneCurrent();
@@ -430,14 +498,10 @@ void testSurfaceEviction(nm::EffectRegistry& registry) {
     bool gone = true;
     for (const QString& key : dropped) gone = gone && !nm::BackendTestAccess::findSurface(backend, key);
     check(gone, "rendering a committed second graph drops the previous graph's surface entries");
-    // The deletion record is the driver-independent observable: desktop GL
-    // recycles a deleted name into later allocations and defers deletion
-    // while the object is still bound, so glIsTexture on a deleted name can
-    // report a different, live texture on some drivers. The record proves
-    // glDeleteTextures ran for exactly the reclaimed surfaces' textures.
     bool freed = true;
+    const QSet<unsigned int> deletedNames = nm::BackendTestAccess::deletedTextureNames(backend);
     for (const QString& key : dropped) {
-        freed = freed && nm::BackendTestAccess::deletedTextureNames(backend).contains(handlesA.value(key));
+        freed = freed && deletedNames.contains(handlesA.value(key));
     }
     check(freed, "rendering a second graph deletes the dropped surfaces' GL textures");
     bool kept = true;

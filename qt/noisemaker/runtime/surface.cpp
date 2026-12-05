@@ -474,25 +474,11 @@ GpuSurface& SurfaceCache::getOrCreate(const QString& cacheKey, const ResolvedSpe
         if (it->width == spec.width && it->height == spec.height && it->format == spec.format) {
             return it.value();
         }
-        if (it->fbo != 0) {
-            releaseDepthBuffer(it->fbo);
-            m_gl->glDeleteFramebuffers(1, &it->fbo);
+        if (m_parkEnabled && m_parkAcceptedKeys.contains(cacheKey) && !m_parked.contains(cacheKey)) {
+            m_parked.insert(cacheKey, it.value());
+        } else {
+            destroyRecord(it.value());
             it->fbo = 0;
-        }
-        if (it->texture != 0) {
-            const unsigned int oldTex = it->texture;
-            for (auto mrtIt = m_mrtFbos.begin(); mrtIt != m_mrtFbos.end(); ) {
-                if (mrtIt.key().contains(QStringLiteral(":%1,").arg(oldTex))) {
-                    unsigned int fbo = mrtIt.value();
-                    releaseDepthBuffer(fbo);
-                    m_gl->glDeleteFramebuffers(1, &fbo);
-                    mrtIt = m_mrtFbos.erase(mrtIt);
-                } else {
-                    ++mrtIt;
-                }
-            }
-            m_gl->glDeleteTextures(1, &it->texture);
-            m_deletedTextureNames.insert(it->texture);
             it->texture = 0;
         }
         it.value() = createSurface(spec.width, spec.height, spec.format);
@@ -518,12 +504,18 @@ QSet<QString> SurfaceCache::surfaceKeys() const {
 bool SurfaceCache::releaseSurface(const QString& key) {
     const auto it = m_surfaces.find(key);
     if (it == m_surfaces.end()) return false;
-    if (it->fbo != 0) {
-        releaseDepthBuffer(it->fbo);
-        m_gl->glDeleteFramebuffers(1, &it->fbo);
+    destroyRecord(it.value());
+    m_surfaces.erase(it);
+    return true;
+}
+
+void SurfaceCache::destroyRecord(const GpuSurface& surface) {
+    if (surface.fbo != 0) {
+        releaseDepthBuffer(surface.fbo);
+        m_gl->glDeleteFramebuffers(1, &surface.fbo);
     }
-    if (it->texture != 0) {
-        const unsigned int oldTex = it->texture;
+    if (surface.texture != 0) {
+        const unsigned int oldTex = surface.texture;
         for (auto mrtIt = m_mrtFbos.begin(); mrtIt != m_mrtFbos.end(); ) {
             if (mrtIt.key().contains(QStringLiteral(":%1,").arg(oldTex))) {
                 unsigned int fbo = mrtIt.value();
@@ -537,8 +529,38 @@ bool SurfaceCache::releaseSurface(const QString& key) {
         m_gl->glDeleteTextures(1, &oldTex);
         m_deletedTextureNames.insert(oldTex);
     }
-    m_surfaces.erase(it);
-    return true;
+}
+
+void SurfaceCache::beginSwapParking(const QSet<QString>& acceptedKeys) {
+    m_parkEnabled = true;
+    m_parkAcceptedKeys = acceptedKeys;
+    m_deletedTextureNames.clear();
+}
+
+void SurfaceCache::endSwapParking() {
+    m_parkEnabled = false;
+    m_parkAcceptedKeys.clear();
+}
+
+void SurfaceCache::rollbackSwapParked() {
+    for (auto it = m_parked.begin(); it != m_parked.end(); ++it) {
+        const auto current = m_surfaces.find(it.key());
+        if (current != m_surfaces.end()) {
+            destroyRecord(current.value());
+            m_surfaces.erase(current);
+        }
+        m_surfaces.insert(it.key(), it.value());
+    }
+    m_parked.clear();
+    m_parkAcceptedKeys.clear();
+    m_parkEnabled = false;
+}
+
+void SurfaceCache::destroySwapParked() {
+    for (auto it = m_parked.begin(); it != m_parked.end(); ++it) {
+        destroyRecord(it.value());
+    }
+    m_parked.clear();
 }
 
 GpuSurface& SurfaceCache::getAliased(const QString& physicalKey, const Graph& graph, const QString& specTexId,
@@ -659,10 +681,15 @@ void SurfaceCache::releaseDepthBuffer(unsigned int fbo) {
 }
 
 void SurfaceCache::releaseAll() {
+    for (auto it = m_parked.begin(); it != m_parked.end(); ++it) {
+        destroyRecord(it.value());
+    }
+    m_parked.clear();
+    m_parkEnabled = false;
+    m_parkAcceptedKeys.clear();
     for (auto it = m_surfaces.begin(); it != m_surfaces.end(); ++it) {
         m_gl->glDeleteFramebuffers(1, &it->fbo);
         m_gl->glDeleteTextures(1, &it->texture);
-        m_deletedTextureNames.insert(it->texture);
     }
     m_surfaces.clear();
     for (auto it = m_mrtFbos.begin(); it != m_mrtFbos.end(); ++it) {
