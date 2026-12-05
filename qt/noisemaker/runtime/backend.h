@@ -490,6 +490,9 @@ private:
     QSet<QString> m_swapPreviousProgramKeys;
     QSet<QString> m_swapPreviousSurfaceKeys;
     QSet<QString> m_swapPreviousCacheKeys;
+    QString m_swapPreviousRenderSurface;
+    QJsonObject m_swapPreviousMergedUniforms;
+    PingPongState m_swapPreviousPingpong;
     std::unique_ptr<SurfaceCache> m_surfaces;   // texId -> GpuSurface registry
     QString m_currentRenderSurface;             // last graph.renderSurface seen by render()
     double m_time = 0.0;

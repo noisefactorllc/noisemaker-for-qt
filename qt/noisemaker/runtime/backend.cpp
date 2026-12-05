@@ -2799,6 +2799,9 @@ void Backend::renderInternal(
         m_swapPreviousProgramKeys = m_activeProgramKeys;
         m_swapPreviousSurfaceKeys = m_activeSurfaceKeys;
         m_swapPreviousCacheKeys = m_surfaces ? m_surfaces->surfaceKeys() : QSet<QString>();
+        m_swapPreviousRenderSurface = m_currentRenderSurface;
+        m_swapPreviousMergedUniforms = m_mergedUniforms;
+        m_swapPreviousPingpong = m_pingpong;
         m_activeProgramKeys = activeKeys;
         m_activeSurfaceKeys = activeSurfaceKeys;
         if (m_surfaces) m_surfaces->beginSwapParking(m_swapPreviousSurfaceKeys);
@@ -2888,6 +2891,13 @@ void Backend::rollbackSwap() {
     m_swapInFlight = false;
     m_activeProgramKeys = m_swapPreviousProgramKeys;
     m_activeSurfaceKeys = m_swapPreviousSurfaceKeys;
+    // reference swapGraph catch (0c96a71a): the refused swap leaves the
+    // accepted graph installed -- its render surface selection and the
+    // ping-pong state that carries its cached feedback pixels come back
+    // exactly as the candidate found them.
+    m_currentRenderSurface = m_swapPreviousRenderSurface;
+    m_mergedUniforms = m_swapPreviousMergedUniforms;
+    m_pingpong = m_swapPreviousPingpong;
     if (m_surfaces) {
         m_surfaces->endSwapParking();
         m_surfaces->rollbackSwapParked();

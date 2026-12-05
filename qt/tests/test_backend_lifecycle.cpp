@@ -430,6 +430,7 @@ void testProgramRollback(nm::EffectRegistry&) {
         "noise(seed: 5).pointsEmit(stateSize: x64).write(o0)\n"
         "noise(seed: 6).blur().write(o1)\n"
         "render(o1)"), copiedRegistry);
+    const QImage frameBeforeReshape = backend.readSurface();
     bool reshapeThrew = false;
     try {
         backend.render(graphReshape, 0.0);
@@ -447,6 +448,8 @@ void testProgramRollback(nm::EffectRegistry&) {
     }
     check(reshapedHandlesUnchanged,
           "a failed reshaping candidate hands the accepted surfaces back with the same handles");
+    check(backend.readSurface() == frameBeforeReshape,
+          "a failed reshaping render leaves the accepted output selection and its cached frame");
     check(f.glGetError() == GL_NO_ERROR, "the rejected recompile leaves no GL error");
     check(QOpenGLContext::currentContext() == &context, "the host context stays current");
     context.doneCurrent();
