@@ -1346,6 +1346,7 @@ void Backend::releaseGl() {
     if (m_surfaces) {
         m_surfaces->releaseAll();
         m_surfaces.reset();
+        m_activeSurfaceKeys.clear();
     }
     for (auto it = m_programs.begin(); it != m_programs.end(); ++it) {
         releaseProgram(*it);
@@ -1479,6 +1480,7 @@ void Backend::setup(QOpenGLContext* context, const QString& dataRoot, QSize size
     m_gl->glEnable(GL_PROGRAM_POINT_SIZE);
 
     m_surfaces = std::make_unique<SurfaceCache>(m_gl);
+    m_activeSurfaceKeys.clear();
     createFullscreenVao();
     createEmptyVao();
     if (m_sinkManager.closed()) m_sinkManager = SinkManager(&reportSinkError);
@@ -1673,6 +1675,52 @@ void Backend::preparePrograms(const Graph& graph) {
     for (auto it = candidates.begin(); it != candidates.end(); ++it) {
         m_programs.insert(it->first, it->second);
     }
+}
+
+// reference Pipeline.collectGraphTextureIds (0c96a71a): every texId the
+// graph owns -- graph.textures keys plus the physical read/write keys of
+// every surface Pipeline.createSurfaces() declares. The surface scan mirrors
+// createSurfaces: the base surfaces are declared by every graph, dynamic
+// globals come from pass inputs and outputs, and mesh data textures
+// (mesh<N>_(positions|normals|uvs)) are static uploads, never surfaces.
+// Hazard surfaces hold the Backend's two physical keys (pingpong.h); other
+// surfaces hold their single flat key.
+QSet<QString> Backend::collectGraphTextureIds(const Graph& graph) const {
+    QSet<QString> ids;
+    ids.reserve(graph.textures.size() + 24);
+    for (auto it = graph.textures.constBegin(); it != graph.textures.constEnd(); ++it) {
+        ids.insert(it.key());
+    }
+    QSet<QString> surfaceNames;
+    for (int i = 0; i < 8; ++i) {
+        surfaceNames.insert(QStringLiteral("o%1").arg(i));
+        surfaceNames.insert(QStringLiteral("geo%1").arg(i));
+        surfaceNames.insert(QStringLiteral("vol%1").arg(i));
+    }
+    static const QRegularExpression meshTexturePattern(
+        QStringLiteral("^mesh\\d+_(positions|normals|uvs)$"));
+    const auto collectGlobal = [&](const QJsonObject& texIds) {
+        for (auto it = texIds.constBegin(); it != texIds.constEnd(); ++it) {
+            const QString texId = it.value().toString();
+            if (!texId.startsWith(QStringLiteral("global_"))) continue;
+            const QString globalName = texId.mid(QStringLiteral("global_").size());
+            if (!meshTexturePattern.match(globalName).hasMatch()) surfaceNames.insert(globalName);
+        }
+    };
+    for (const Pass& pass : graph.passes) {
+        collectGlobal(pass.inputs);
+        collectGlobal(pass.outputs);
+    }
+    const QSet<QString> hazards = computeHazardSurfaces(graph);
+    for (const QString& name : surfaceNames) {
+        if (hazards.contains(name)) {
+            ids.insert(QStringLiteral("global_%1#a").arg(name));
+            ids.insert(QStringLiteral("global_%1#b").arg(name));
+        } else {
+            ids.insert(QStringLiteral("global_") + name);
+        }
+    }
+    return ids;
 }
 
 const Backend::CompiledProgram& Backend::programFor(const Pass& pass) {
@@ -2749,6 +2797,22 @@ void Backend::renderInternal(
         }
         m_activeProgramKeys = activeKeys;
     }
+
+    // reference Pipeline.pruneReplacedResources + _activeSurfaceNames
+    // (0c96a71a): the rendered graph is the committed candidate; when the
+    // committed graph changes, reclaim the GPU surfaces the previous graph
+    // owned and this one does not. Only keys in the previous graph's
+    // collectGraphTextureIds() are candidates, so host-owned textures
+    // (external inputs, the MIDI grid, mesh data, the async overlays) are
+    // never touched, and a surface the new graph keeps preserves its
+    // contents (matching getOrCreate's matching-allocation reuse).
+    const QSet<QString> activeSurfaceKeys = collectGraphTextureIds(effectiveGraph);
+    if (!m_activeSurfaceKeys.isEmpty() && m_activeSurfaceKeys != activeSurfaceKeys) {
+        for (const QString& key : m_activeSurfaceKeys) {
+            if (!activeSurfaceKeys.contains(key)) m_surfaces->releaseSurface(key);
+        }
+    }
+    m_activeSurfaceKeys = activeSurfaceKeys;
 
     // reference Pipeline.render: t is normalized and wraps, so a backwards
     // step crosses the end of the normalized loop.

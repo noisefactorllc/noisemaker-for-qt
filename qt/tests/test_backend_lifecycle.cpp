@@ -15,6 +15,7 @@
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions_4_1_Core>
+#include <QRegularExpression>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
 
@@ -42,6 +43,10 @@ struct BackendTestAccess {
         return out;
     }
     static int programCount(const Backend& backend) { return backend.m_programs.size(); }
+    static QSet<QString> surfaceKeys(const Backend& backend) { return backend.m_surfaces->surfaceKeys(); }
+    static const GpuSurface* findSurface(const Backend& backend, const QString& key) {
+        return backend.m_surfaces->find(key);
+    }
 };
 } // namespace nm
 
@@ -343,6 +348,13 @@ void testProgramRollback(nm::EffectRegistry&) {
     const QList<unsigned int> acceptedHandles = nm::BackendTestAccess::programHandles(backend);
     const int acceptedCount = nm::BackendTestAccess::programCount(backend);
     check(acceptedCount > 0, "the running graph compiles its accepted programs");
+    const QSet<QString> acceptedSurfaceKeys = nm::BackendTestAccess::surfaceKeys(backend);
+    QHash<QString, unsigned int> acceptedSurfaceHandles;
+    for (const QString& key : acceptedSurfaceKeys) {
+        if (const nm::GpuSurface* s = nm::BackendTestAccess::findSurface(backend, key)) {
+            acceptedSurfaceHandles.insert(key, s->texture);
+        }
+    }
 
     bool threw = false;
     try {
@@ -356,7 +368,107 @@ void testProgramRollback(nm::EffectRegistry&) {
     bool live = true;
     for (unsigned int handle : acceptedHandles) live = live && f.glIsProgram(handle) == GL_TRUE;
     check(live, "the accepted graph's programs survive the rejected recompile");
+    // reference swapGraph's refused-swap contract (0c96a71a): the accepted
+    // graph's GPU resources survive intact. The rejected candidate never
+    // commits, so the prune sees no committed-graph change.
+    bool surfacesLive = !acceptedSurfaceKeys.isEmpty();
+    for (const QString& key : acceptedSurfaceKeys) {
+        const nm::GpuSurface* s = nm::BackendTestAccess::findSurface(backend, key);
+        surfacesLive = surfacesLive && s != nullptr && s->texture == acceptedSurfaceHandles.value(key)
+            && f.glIsTexture(s->texture) == GL_TRUE;
+    }
+    check(surfacesLive, "the accepted graph's surfaces survive the rejected recompile");
     check(f.glGetError() == GL_NO_ERROR, "the rejected recompile leaves no GL error");
+    check(QOpenGLContext::currentContext() == &context, "the host context stays current");
+    context.doneCurrent();
+}
+
+void testSurfaceEviction(nm::EffectRegistry& registry) {
+    // reference Pipeline.pruneReplacedResources + _activeSurfaceNames
+    // (0c96a71a): when a graph replaces the committed one on the same
+    // Backend, the surfaces the previous graph owned and the new one does
+    // not are reclaimed — the texture/surface half of the program eviction
+    // testProgramEviction covers. The two graphs below own disjoint dynamic
+    // surfaces: the feedback graph double-buffers o1 (hazard rule), the
+    // solid graph presents o0.
+    QOpenGLContext context;
+    context.setFormat(QSurfaceFormat::defaultFormat());
+    QOffscreenSurface surface;
+    if (!context.create()) {
+        check(false, "surface eviction host context creation");
+        return;
+    }
+    surface.setFormat(context.format());
+    surface.create();
+    context.makeCurrent(&surface);
+    QOpenGLFunctions_4_1_Core f;
+    f.initializeOpenGLFunctions();
+
+    const nm::Graph graphA = nm::compileGraph(QString::fromUtf8(kFeedback), registry);
+    const nm::Graph graphB = nm::compileGraph(QStringLiteral(
+        "search synth\nsolid(color: #0000ff).write(o0)\nrender(o0)"), registry);
+    nm::Backend backend;
+    backend.setup(&context, kDataRoot, QSize(32, 32));
+
+    backend.render(graphA, 0.0);
+    const QSet<QString> keysA = nm::BackendTestAccess::surfaceKeys(backend);
+    check(!keysA.isEmpty(), "the first graph allocates its surfaces");
+    QHash<QString, unsigned int> handlesA;
+    for (const QString& key : keysA) {
+        if (const nm::GpuSurface* s = nm::BackendTestAccess::findSurface(backend, key)) {
+            handlesA.insert(key, s->texture);
+        }
+    }
+
+    backend.render(graphB, 0.0);
+    const QSet<QString> keysB = nm::BackendTestAccess::surfaceKeys(backend);
+    const QSet<QString> dropped = keysA - keysB;
+    const QSet<QString> created = keysB - keysA;
+    check(!dropped.isEmpty() && !created.isEmpty(),
+          "the two graphs own different surface sets");
+    bool gone = true;
+    for (const QString& key : dropped) gone = gone && !nm::BackendTestAccess::findSurface(backend, key);
+    check(gone, "rendering a committed second graph drops the previous graph's surface entries");
+    bool freed = true;
+    for (const QString& key : dropped) {
+        freed = freed && f.glIsTexture(handlesA.value(key)) == GL_FALSE;
+    }
+    check(freed, "rendering a second graph deletes the dropped surfaces' GL textures");
+    bool kept = true;
+    for (const QString& key : keysA & keysB) {
+        kept = kept && nm::BackendTestAccess::findSurface(backend, key) != nullptr;
+    }
+    check(kept, "surfaces both graphs declare survive the switch");
+
+    // Alternating swaps stay bounded: every render of a graph restores that
+    // graph's dynamic surfaces and never accumulates beyond the union of
+    // the two graphs' sets. Base display surfaces (o0-o7, geo0-7, vol0-7)
+    // are permanent fixtures the reference's createSurfaces allocates for
+    // every graph, so one created by the other graph may linger; every
+    // dynamic surface the current graph does not own must be gone.
+    static const QRegularExpression baseSurfacePattern(
+        QStringLiteral("^global_(o|geo|vol)[0-7](#a|#b)?$"));
+    const auto dynamicKeys = [](const QSet<QString>& keys) {
+        QSet<QString> out;
+        for (const QString& k : keys) {
+            if (!baseSurfacePattern.match(k).hasMatch()) out.insert(k);
+        }
+        return out;
+    };
+    const QSet<QString> unionKeys = keysA | keysB;
+    bool bounded = true;
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        backend.render(graphA, 0.0);
+        const QSet<QString> backA = nm::BackendTestAccess::surfaceKeys(backend);
+        bounded = bounded && (backA - unionKeys).isEmpty()
+            && dynamicKeys(backA) == dynamicKeys(keysA);
+        backend.render(graphB, 0.0);
+        const QSet<QString> backB = nm::BackendTestAccess::surfaceKeys(backend);
+        bounded = bounded && (backB - unionKeys).isEmpty()
+            && dynamicKeys(backB) == dynamicKeys(keysB);
+    }
+    check(bounded, "alternating graph swaps reclaim each side's stale dynamic surfaces");
+    check(f.glGetError() == GL_NO_ERROR, "the surface eviction cycles leave no GL error");
     check(QOpenGLContext::currentContext() == &context, "the host context stays current");
     context.doneCurrent();
 }
@@ -441,6 +553,7 @@ int main(int argc, char** argv) {
     testUboRelease(registry);
     testProgramEviction(registry);
     testProgramRollback(registry);
+    testSurfaceEviction(registry);
     testPassViewportAndClear(registry);
 
     std::printf("%s (%d failure%s)\n", g_failures == 0 ? "ALL PASS" : "FAILED", g_failures,

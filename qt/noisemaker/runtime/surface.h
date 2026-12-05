@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QJsonValue>
 #include <QMap>
+#include <QSet>
 #include <QSize>
 #include <QString>
 
@@ -108,6 +109,15 @@ public:
 
     bool contains(const QString& texId) const;
     const GpuSurface* find(const QString& texId) const;
+    // Cache keys presently held (reference `pipeline.surfaces` keys).
+    QSet<QString> surfaceKeys() const;
+
+    // Destroys the cached surface for `key`: deletes its GL texture, its FBO
+    // and depth attachment, and every cached MRT framebuffer that references
+    // the texture, then drops the cache entry (reference destroyTexture /
+    // pruneReplacedResources: reclaiming a texture releases its framebuffers
+    // with it). Returns false when no entry exists.
+    bool releaseSurface(const QString& key);
 
     // 1x1 transparent-black texture used when a pass input resolves to no
     // texture — reference `defaultTexture`: a silent fallback, no warning

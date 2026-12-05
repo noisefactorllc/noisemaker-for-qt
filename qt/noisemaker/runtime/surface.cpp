@@ -504,6 +504,40 @@ GpuSurface& SurfaceCache::get(const Graph& graph, const QString& texId, QSize sc
     return getOrCreate(texId, resolveSpec(graph, texId, screenSize, mergedUniforms));
 }
 
+QSet<QString> SurfaceCache::surfaceKeys() const {
+    QSet<QString> keys;
+    keys.reserve(m_surfaces.size());
+    for (auto it = m_surfaces.constBegin(); it != m_surfaces.constEnd(); ++it) {
+        keys.insert(it.key());
+    }
+    return keys;
+}
+
+bool SurfaceCache::releaseSurface(const QString& key) {
+    const auto it = m_surfaces.find(key);
+    if (it == m_surfaces.end()) return false;
+    if (it->fbo != 0) {
+        releaseDepthBuffer(it->fbo);
+        m_gl->glDeleteFramebuffers(1, &it->fbo);
+    }
+    if (it->texture != 0) {
+        const unsigned int oldTex = it->texture;
+        for (auto mrtIt = m_mrtFbos.begin(); mrtIt != m_mrtFbos.end(); ) {
+            if (mrtIt.key().contains(QStringLiteral(":%1,").arg(oldTex))) {
+                unsigned int fbo = mrtIt.value();
+                releaseDepthBuffer(fbo);
+                m_gl->glDeleteFramebuffers(1, &fbo);
+                mrtIt = m_mrtFbos.erase(mrtIt);
+            } else {
+                ++mrtIt;
+            }
+        }
+        m_gl->glDeleteTextures(1, &oldTex);
+    }
+    m_surfaces.erase(it);
+    return true;
+}
+
 GpuSurface& SurfaceCache::getAliased(const QString& physicalKey, const Graph& graph, const QString& specTexId,
                                       QSize screenSize, const QJsonObject& mergedUniforms) {
     return getOrCreate(physicalKey, resolveSpec(graph, specTexId, screenSize, mergedUniforms));

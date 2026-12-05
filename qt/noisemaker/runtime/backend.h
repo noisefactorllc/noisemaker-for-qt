@@ -442,6 +442,10 @@ private:
         std::optional<double> presentationTimestamp);
     GpuSurface& resolveInputSurface(const Graph& graph, const QString& texId);
     GpuSurface& resolveOutputSurface(const Graph& graph, const QString& texId);
+    // reference Pipeline.collectGraphTextureIds (0c96a71a): the SurfaceCache
+    // keys the graph owns -- every graph.textures texId plus the physical
+    // read/write keys of every surface createSurfaces() declares.
+    QSet<QString> collectGraphTextureIds(const Graph& graph) const;
     QString currentRenderSurfaceId() const;
     const GpuSurface* currentRenderSurface() const;
     const QJsonObject& effectDefinition(const QString& ns, const QString& func);
@@ -468,6 +472,10 @@ private:
 
     QHash<QString, CompiledProgram> m_programs; // cache key -> compiled program
     QSet<QString> m_activeProgramKeys;          // cache keys of the last committed graph
+    // SurfaceCache keys the last committed graph owns (reference
+    // Pipeline.collectGraphTextureIds); the previous set's stale keys are
+    // reclaimed when the committed graph changes (pruneReplacedResources).
+    QSet<QString> m_activeSurfaceKeys;
     std::unique_ptr<SurfaceCache> m_surfaces;   // texId -> GpuSurface registry
     QString m_currentRenderSurface;             // last graph.renderSurface seen by render()
     double m_time = 0.0;

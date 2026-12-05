@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url'
 const ROOT = resolve(fileURLToPath(import.meta.url), '..', '..')
 // The reference (noisemaker) commit this port is synced to. CI and scripts/parity-summary
 // read it from this line.
-const PIN = 'fbe0ff3f41dc78cb8956fb2003f870f50a083fa9'
+const PIN = '0c96a71abdf2808309865741390d8dec71b87ba4'
 
 function run(cmd, args, opts = {}) {
     const r = spawnSync(cmd, args, { stdio: 'inherit', cwd: ROOT, ...opts })
