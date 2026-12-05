@@ -152,6 +152,7 @@ public:
     // destroys the parked record for real (destroySwapParked).
     void beginSwapParking(const QSet<QString>& acceptedKeys);
     void endSwapParking();
+    void clearDeletedTextureNames();
     void rollbackSwapParked();
     void destroySwapParked();
 

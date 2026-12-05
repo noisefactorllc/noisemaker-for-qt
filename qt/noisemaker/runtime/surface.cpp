@@ -542,6 +542,10 @@ void SurfaceCache::endSwapParking() {
     m_parkAcceptedKeys.clear();
 }
 
+void SurfaceCache::clearDeletedTextureNames() {
+    m_deletedTextureNames.clear();
+}
+
 void SurfaceCache::rollbackSwapParked() {
     for (auto it = m_parked.begin(); it != m_parked.end(); ++it) {
         const auto current = m_surfaces.find(it.key());

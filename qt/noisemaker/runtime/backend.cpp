@@ -2793,6 +2793,7 @@ void Backend::renderInternal(
         activeKeys.insert(programCacheKey(pass));
     }
     const QSet<QString> activeSurfaceKeys = collectGraphTextureIds(effectiveGraph);
+    if (m_surfaces) m_surfaces->clearDeletedTextureNames();
     m_swapInFlight = activeKeys != m_activeProgramKeys
         || (!m_activeSurfaceKeys.isEmpty() && m_activeSurfaceKeys != activeSurfaceKeys);
     if (m_swapInFlight) {
@@ -2891,10 +2892,7 @@ void Backend::rollbackSwap() {
     m_swapInFlight = false;
     m_activeProgramKeys = m_swapPreviousProgramKeys;
     m_activeSurfaceKeys = m_swapPreviousSurfaceKeys;
-    // reference swapGraph catch (0c96a71a): the refused swap leaves the
-    // accepted graph installed -- its render surface selection and the
-    // ping-pong state that carries its cached feedback pixels come back
-    // exactly as the candidate found them.
+    // reference swapGraph catch (0c96a71a).
     m_currentRenderSurface = m_swapPreviousRenderSurface;
     m_mergedUniforms = m_swapPreviousMergedUniforms;
     m_pingpong = m_swapPreviousPingpong;
