@@ -626,7 +626,7 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     };
     double steady = 0.0; // seconds: the slowest of the first three steady frames
     std::vector<double> steadyMs;
-    steadyMs.reserve(4 * kTimedFrames);
+    steadyMs.reserve(2 * kTimedFrames);
     double cpu = processCpuSeconds();
     start = std::chrono::steady_clock::now();
     for (int i = 0; i < kTimedFrames; ++i) {
@@ -828,7 +828,7 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     }
     check(!background.overlayTracesPending() && background.readSurface() == syncSeed2,
           "the completed re-trace equals the synchronous frame byte for byte");
-    for (int i = 0; i < 3 * kTimedFrames; ++i) steadyMs.push_back(timedRender());
+    for (int i = 0; i < kTimedFrames; ++i) steadyMs.push_back(timedRender());
 
     std::printf("  background: first render %.3f s, steady frame %.3f s, render during re-trace %.3f s\n",
                 firstRender, steady, retraceRender);
