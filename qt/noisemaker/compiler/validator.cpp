@@ -1485,7 +1485,7 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
                 mutated = true;
                 pushDiag(QStringLiteral("S007"), originalVal,
                          QStringLiteral("param '%1' is deprecated, use '%2' instead. Aliases will be removed on %3.")
-                             .arg(oldName, newName, QStringLiteral("2027-06-01")));
+                             .arg(oldName, newName, QStringLiteral("2028-06-01")));
             }
             if (mutated) {
                 call.remove(QStringLiteral("kwargs"));

@@ -1277,7 +1277,7 @@ int main(int argc, char** argv) {
         check(!hasError, "dla(fieldTex:) reports no error diagnostic");
         check(ads.size() == 1
                   && ads.at(0).toObject().value(QStringLiteral("message")).toString()
-                         == QStringLiteral("param 'fieldTex' is deprecated, use 'heightTex' instead. Aliases will be removed on 2027-06-01."),
+                         == QStringLiteral("param 'fieldTex' is deprecated, use 'heightTex' instead. Aliases will be removed on 2028-06-01."),
               "S007 message matches the oracle exactly");
         const QJsonObject aargs = args(aliased, 1, 1);
         check(aargs.contains(QStringLiteral("heightTex")) && !aargs.contains(QStringLiteral("fieldTex")),
