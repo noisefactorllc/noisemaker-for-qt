@@ -149,7 +149,10 @@ function makePage (launchArgs = []) {
   let pending = null
   let meshText = ''
   const structureOf = (source) => source.split(/\\s+/).filter((word) => word && !/^\\d+$/.test(word))
-  const programState = { _structure: ['fill'] }
+  // Mirrors the reference demo's ProgramState (an Emitter subclass): the
+  // batch minter calls removeAllListeners('recompileNeeded') before each run
+  // click, so the stub carries the same API.
+  const programState = { _structure: ['fill'], removeAllListeners () {} }
   const timers = []
   const at = (delay, fn) => timers.push({ due: tick + delay, fn })
   const texture = (w, h) => ({ handle: {}, width: w, height: h, glFormat: { type: 'UNSIGNED_BYTE' }, data: new Uint8Array(w * h * 4) })

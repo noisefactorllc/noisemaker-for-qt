@@ -479,6 +479,18 @@ async function mintOne (page, globals, opts, dsl, graph, programName, meshes, si
         'the GAP-041 control rebuild needs updating')
     }
     programState._structure = []
+    // Drop the demo UI's recompileNeeded subscription before the run click.
+    // Every program whose resolved arguments contain NaN (any direct or
+    // let-bound 0/0-style non-finite argument) recompiles forever without
+    // this: the control rebuild after each compile re-applies the same DSL,
+    // _automationBindingsChanged compares the NaN argument with itself, and
+    // NaN !== NaN reports a structure change on every cycle, so
+    // recompileNeeded fires, the pipeline recompiles, and the settle wait
+    // below never sees a quiescent graph. The run click itself compiles the
+    // exact graph this program must render, and the rebuilt controls re-apply
+    // its state, so the dropped subscription only skips redundant recompiles
+    // of the same source.
+    programState.removeAllListeners('recompileNeeded')
     const editor = document.getElementById('dsl-editor')
     const runBtn = document.getElementById('dsl-run-btn')
     if (resetStatus) document.getElementById('status').textContent = ''
