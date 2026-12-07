@@ -566,6 +566,31 @@ void testEmitterStateSizePreservation(nm::EffectRegistry& reg) {
           "shaders 1 preserves 1.x downstream stateSize overwrite");
 }
 
+void testKeyedExternalTextures(nm::EffectRegistry& reg) {
+    const QString src = QStringLiteral(
+        "search synth, filter\n"
+        "media(_id: \"photo\").text(_id: \"title\").write(o0)\n"
+        "render(o0)\n");
+    const auto val = compileValidate(src, reg);
+    const auto exp = nm::expand(val, reg);
+    check(exp.errors.isEmpty(), "keyed media/text expands without errors");
+    QStringList mediaIds;
+    for (const QJsonValue& mv : exp.mediaSteps) {
+        mediaIds.append(mv.toObject().value(QStringLiteral("textureId")).toString());
+    }
+    check(mediaIds.contains(QStringLiteral("id_photo@synth.media_imageTex")),
+          "keyed media() binds id_photo@synth.media_imageTex in mediaSteps");
+    check(mediaIds.contains(QStringLiteral("id_title@filter.text_textTex")),
+          "keyed text() binds id_title@filter.text_textTex in mediaSteps");
+
+    const nm::Graph g = nm::compileGraph(src, reg);
+    const QStringList extIds = nm::Backend::externalTextureIds(g);
+    check(extIds.contains(QStringLiteral("id_photo@synth.media_imageTex")),
+          "Backend::externalTextureIds returns keyed imageTex");
+    check(extIds.contains(QStringLiteral("id_title@filter.text_textTex")),
+          "Backend::externalTextureIds returns keyed textTex");
+}
+
 } // namespace
 
 int main() {
@@ -579,6 +604,7 @@ int main() {
     testInlineStartersAndParticleForwarding();
     testPortableAdmission();
     testEmitterStateSizePreservation(reg);
+    testKeyedExternalTextures(reg);
 
     if (g_failures > 0) {
         std::cerr << g_failures << " failure(s)\n";

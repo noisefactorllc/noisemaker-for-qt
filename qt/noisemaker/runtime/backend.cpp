@@ -704,10 +704,13 @@ void visitAudioRequirements(const QJsonValue& value, QJsonObject& result,
 }
 
 // reference expander.js: an effect's `externalTexture` input binds to the
-// per-step id `${texRef}_step_${step.temp}`; nothing else produces `_step_`.
+// per-step id `${texRef}_step_${step.temp}`, or `${stateKey}_${texRef}` when
+// keyed by `_id:`.
 bool isExternalTextureId(const QString& texId) {
-    static const QRegularExpression pattern(QStringLiteral("^[A-Za-z][A-Za-z0-9]*_step_\\d+$"));
-    return pattern.match(texId).hasMatch();
+    static const QRegularExpression stepPattern(QStringLiteral("^[A-Za-z][A-Za-z0-9]*_step_\\d+$"));
+    static const QRegularExpression keyedPattern(
+        QStringLiteral("^id_[A-Za-z][A-Za-z0-9_]*@[A-Za-z0-9_./]+_[A-Za-z][A-Za-z0-9]*$"));
+    return stepPattern.match(texId).hasMatch() || keyedPattern.match(texId).hasMatch();
 }
 
 // reference pipeline.js setUniform: `_node_N` / `_chain_N` / `_id_<ident>` names target one

@@ -1769,7 +1769,9 @@ private:
                 }
             } else if (effectDef.value(QStringLiteral("externalTexture")).isString()
                        && texRef == effectDef.value(QStringLiteral("externalTexture")).toString()) {
-                resolved = texRef + QStringLiteral("_step_") + QString::number(step.value(QStringLiteral("temp")).toInt());
+                resolved = !currentStateKey_.isEmpty()
+                    ? (currentStateKey_ + QLatin1Char('_') + texRef)
+                    : (texRef + QStringLiteral("_step_") + QString::number(step.value(QStringLiteral("temp")).toInt()));
                 if (!mediaStepIds_.contains(resolved)) {
                     mediaStepIds_.insert(resolved);
                     QJsonObject media;

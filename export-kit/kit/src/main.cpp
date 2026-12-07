@@ -125,28 +125,35 @@ void note(const QString& text) {
 // the step's imageSize to the uploaded size.
 void supplyMedia(nm::Backend& backend, nm::Graph& graph, const nm::EffectRegistry& registry,
                  const QString& path) {
-    static const QRegularExpression mediaId(QStringLiteral("^imageTex_step_(\\d+)$"));
+    static const QRegularExpression mediaId(
+        QStringLiteral("^(?:imageTex_step_\\d+|id_[A-Za-z][A-Za-z0-9_]*@[A-Za-z0-9_./]+_imageTex)$"));
     QImage image;
-    for (const QString& texId : nm::Backend::externalTextureIds(graph)) {
-        const QRegularExpressionMatch m = mediaId.match(texId);
-        if (!m.hasMatch()) continue;
-        if (path.isEmpty()) {
-            note(QStringLiteral("media() step %1 has no image and renders transparent; pass --media FILE")
-                     .arg(m.captured(1)));
-            continue;
-        }
-        if (image.isNull()) {
-            QImageReader reader(path);
-            reader.setAutoTransform(true);
-            image = reader.read();
+    QStringList seen;
+    for (const nm::Pass& pass : graph.passes) {
+        for (auto it = pass.inputs.begin(); it != pass.inputs.end(); ++it) {
+            const QString texId = it.value().toString();
+            if (!mediaId.match(texId).hasMatch() || seen.contains(texId)) continue;
+            seen.append(texId);
+            if (path.isEmpty()) {
+                note(QStringLiteral("media() texture %1 has no image and renders transparent; pass --media FILE")
+                         .arg(texId));
+                continue;
+            }
             if (image.isNull()) {
-                throw std::runtime_error(("cannot read image '" + path + "': " + reader.errorString()).toStdString());
+                QImageReader reader(path);
+                reader.setAutoTransform(true);
+                image = reader.read();
+                if (image.isNull()) {
+                    throw std::runtime_error(("cannot read image '" + path + "': " + reader.errorString()).toStdString());
+                }
+            }
+            const QSize size = backend.updateTextureFromSource(texId, image, nm::ExternalTextureOptions{false});
+            if (pass.stepIndex >= 0) {
+                backend.applyStepParameterValues(graph, registry,
+                    QJsonObject{{QStringLiteral("step_") + QString::number(pass.stepIndex),
+                                 QJsonObject{{QStringLiteral("imageSize"), QJsonArray{size.width(), size.height()}}}}});
             }
         }
-        const QSize size = backend.updateTextureFromSource(texId, image, nm::ExternalTextureOptions{false});
-        backend.applyStepParameterValues(graph, registry,
-            QJsonObject{{QStringLiteral("step_") + m.captured(1),
-                         QJsonObject{{QStringLiteral("imageSize"), QJsonArray{size.width(), size.height()}}}}});
     }
 }
 

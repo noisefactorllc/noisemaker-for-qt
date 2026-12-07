@@ -971,7 +971,8 @@ QImage renderTextTexture(const TextTextureParams& params, QSize canvasSize) {
 
 QStringList updateTextTextures(Backend& backend, const Graph& graph, const QString& dataRoot,
                                QSize canvasSize) {
-    static const QRegularExpression textTexId(QStringLiteral("^textTex_step_\\d+$"));
+    static const QRegularExpression textTexId(
+        QStringLiteral("^(?:textTex_step_\\d+|id_[A-Za-z][A-Za-z0-9_]*@[A-Za-z0-9_./]+_textTex)$"));
     QStringList uploaded;
     for (const Pass& pass : graph.passes) {
         for (auto it = pass.inputs.begin(); it != pass.inputs.end(); ++it) {
