@@ -149,9 +149,6 @@ function makePage (launchArgs = []) {
   let pending = null
   let meshText = ''
   const structureOf = (source) => source.split(/\\s+/).filter((word) => word && !/^\\d+$/.test(word))
-  // Mirrors the reference demo's ProgramState (an Emitter subclass): the
-  // batch minter calls removeAllListeners('recompileNeeded') before each run
-  // click, so the stub carries the same API.
   const programState = { _structure: ['fill'], removeAllListeners () {} }
   const timers = []
   const at = (delay, fn) => timers.push({ due: tick + delay, fn })
