@@ -1280,7 +1280,13 @@ void Backend::uploadMidiNoteGrid() {
 QJsonValue Backend::resolveUniformValue(const QJsonValue& value, double normalizedTime,
                                         const QJsonObject& paramSpec) const {
     if (!isAutomationValue(value)) return value;
-    return AutomationEvaluator(m_midiState, m_audioState).evaluate(value.toObject(), normalizedTime, paramSpec);
+    const double resolved = AutomationEvaluator(m_midiState, m_audioState).evaluate(value.toObject(), normalizedTime, paramSpec);
+    if (paramSpec.value(QStringLiteral("type")).toString() == QStringLiteral("int")) {
+        const auto coerced = nm::discrete::coerce(
+            resolved, paramSpec.value(QStringLiteral("min")), paramSpec.value(QStringLiteral("max")));
+        return coerced.ok ? coerced.value : nm::discrete::jsMathRound(resolved);
+    }
+    return resolved;
 }
 
 QJsonObject Backend::getAudioInputRequirements(const Graph& graph) const {

@@ -621,8 +621,8 @@ int main(int argc, char** argv) {
   "textures": {}
 })";
         static const char kReferencePasses[] = R"([
-{"id":"node_0_pass_0","program":"node_0_sim","entryPoint":"simulate","workgroups":[8,8,1],"storageBuffers":{"state":"stateBuf"},"storageTextures":{"outputTex":"outputTex"},"name":"simulate","inputs":{},"outputs":{"outputBuffer":"node_0_out"},"uniforms":{"speed":2},"effectKey":"synth.gpgpu","effectFunc":"gpgpu","effectNamespace":"synth","nodeId":"node_0","stepIndex":0,"uniformSpecs":{"speed":{"min":0,"max":4}}},
-{"id":"node_0_pass_1","program":"node_0_sim","entryPoint":"main","name":"main","inputs":{},"outputs":{"color":"node_0_out"},"uniforms":{"speed":2},"effectKey":"synth.gpgpu","effectFunc":"gpgpu","effectNamespace":"synth","nodeId":"node_0","stepIndex":0,"uniformSpecs":{"speed":{"min":0,"max":4}}},
+{"id":"node_0_pass_0","program":"node_0_sim","entryPoint":"simulate","workgroups":[8,8,1],"storageBuffers":{"state":"stateBuf"},"storageTextures":{"outputTex":"outputTex"},"name":"simulate","inputs":{},"outputs":{"outputBuffer":"node_0_out"},"uniforms":{"speed":2},"effectKey":"synth.gpgpu","effectFunc":"gpgpu","effectNamespace":"synth","nodeId":"node_0","stepIndex":0,"uniformSpecs":{"speed":{"type":"float","min":0,"max":4}}},
+{"id":"node_0_pass_1","program":"node_0_sim","entryPoint":"main","name":"main","inputs":{},"outputs":{"color":"node_0_out"},"uniforms":{"speed":2},"effectKey":"synth.gpgpu","effectFunc":"gpgpu","effectNamespace":"synth","nodeId":"node_0","stepIndex":0,"uniformSpecs":{"speed":{"type":"float","min":0,"max":4}}},
 {"id":"node_1_write_blit","program":"blit","type":"render","inputs":{"src":"node_0_out"},"outputs":{"color":"global_o0"},"uniforms":{},"nodeId":"node_1","stepIndex":1}
 ])";
         QTemporaryDir root;
@@ -666,8 +666,8 @@ int main(int argc, char** argv) {
   "textures": {}
 })";
         static const char kReferencePasses[] = R"([
-{"id":"node_0_pass_0","program":"node_0_probe","name":"probePass","type":"compute","clear":true,"viewport":{"x":2,"y":4,"w":16,"h":64},"samplerTypes":{"src":"nearest"},"inputs":{},"outputs":{"color":"node_0_out"},"uniforms":{"vol":16},"effectKey":"synth.passFieldProbe","effectFunc":"passFieldProbe","effectNamespace":"synth","nodeId":"node_0","stepIndex":0,"uniformSpecs":{"vol":{"min":1,"max":64}}},
-{"id":"node_0_pass_1","program":"node_0_probe","name":"plain","inputs":{},"outputs":{"color":"node_0_out"},"uniforms":{"vol":16},"effectKey":"synth.passFieldProbe","effectFunc":"passFieldProbe","effectNamespace":"synth","nodeId":"node_0","stepIndex":0,"uniformSpecs":{"vol":{"min":1,"max":64}}},
+{"id":"node_0_pass_0","program":"node_0_probe","name":"probePass","type":"compute","clear":true,"viewport":{"x":2,"y":4,"w":16,"h":64},"samplerTypes":{"src":"nearest"},"inputs":{},"outputs":{"color":"node_0_out"},"uniforms":{"vol":16},"effectKey":"synth.passFieldProbe","effectFunc":"passFieldProbe","effectNamespace":"synth","nodeId":"node_0","stepIndex":0,"uniformSpecs":{"vol":{"type":"int","min":1,"max":64}}},
+{"id":"node_0_pass_1","program":"node_0_probe","name":"plain","inputs":{},"outputs":{"color":"node_0_out"},"uniforms":{"vol":16},"effectKey":"synth.passFieldProbe","effectFunc":"passFieldProbe","effectNamespace":"synth","nodeId":"node_0","stepIndex":0,"uniformSpecs":{"vol":{"type":"int","min":1,"max":64}}},
 {"id":"node_1_write_blit","program":"blit","type":"render","inputs":{"src":"node_0_out"},"outputs":{"color":"global_o0"},"uniforms":{},"nodeId":"node_1","stepIndex":1}
 ])";
         QTemporaryDir root;

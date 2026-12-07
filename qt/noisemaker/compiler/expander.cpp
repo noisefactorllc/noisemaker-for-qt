@@ -850,6 +850,7 @@ private:
                 // precede writers to consume the previous frame. Preserve the writer visible
                 // at this read; a later filter may rewrite the surface without owning its size.
                 if (!currentInput3d_.isEmpty()) {
+                    volumeSizeParam_ = QStringLiteral("volumeSize_") + chainScopeId_;
                     QJsonObject read;
                     read.insert(QStringLiteral("surface"), currentInput3d_);
                     QJsonValue size = 64;
@@ -1583,14 +1584,18 @@ private:
                 const bool hasChoices = def.value(QStringLiteral("choices")).isObject();
                 if ((type == QStringLiteral("float") || type == QStringLiteral("int")) && !hasChoices) {
                     QJsonObject range;
+                    if (!legacy1x_) range.insert(QStringLiteral("type"), type);
                     const QJsonValue minVal = def.value(QStringLiteral("min"));
                     const QJsonValue maxVal = def.value(QStringLiteral("max"));
                     range.insert(QStringLiteral("min"), minVal.isDouble() ? minVal : QJsonValue(0));
                     range.insert(QStringLiteral("max"), maxVal.isDouble() ? maxVal : QJsonValue(100));
                     pass.uniformSpecs.insert(uName, range);
-                } else if (type == QStringLiteral("int") && hasChoices && conditionalUniforms.contains(uName)) {
+                } else if (type == QStringLiteral("int") && hasChoices && (!legacy1x_ || conditionalUniforms.contains(uName))) {
                     QJsonObject spec;
                     spec.insert(QStringLiteral("type"), QStringLiteral("int"));
+                    if (!legacy1x_ && conditionalUniforms.contains(uName)) {
+                        spec.insert(QStringLiteral("legacyRound"), true);
+                    }
                     const QJsonValue minVal = def.value(QStringLiteral("min"));
                     const QJsonValue maxVal = def.value(QStringLiteral("max"));
                     if (minVal.isDouble() && maxVal.isDouble()) {
@@ -1652,6 +1657,18 @@ private:
                 // consumed by runtime/uniform-aliases.js).
                 if (!globalRef.isEmpty() && globalRef != uniformName) {
                     pass.uniformAliases.insert(uniformName, globalRef);
+                    if (globals.contains(globalRef)) {
+                        const QJsonObject gdef = globals.value(globalRef).toObject();
+                        if (gdef.value(QStringLiteral("type")).toString() == QStringLiteral("int")
+                            && !pass.uniformSpecs.contains(uniformName)) {
+                            const QString gUniform = gdef.value(QStringLiteral("uniform")).isString()
+                                ? gdef.value(QStringLiteral("uniform")).toString()
+                                : globalRef;
+                            if (pass.uniformSpecs.contains(gUniform)) {
+                                pass.uniformSpecs.insert(uniformName, pass.uniformSpecs.value(gUniform));
+                            }
+                        }
+                    }
                 }
                 if (pipelineUniforms_.contains(uniformName)) {
                     pass.uniforms.insert(uniformName, pipelineUniforms_.value(uniformName));

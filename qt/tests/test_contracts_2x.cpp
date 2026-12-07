@@ -596,6 +596,37 @@ void testKeyedExternalTextures(nm::EffectRegistry& reg) {
           "isStateSurface matches _id_-scoped particle points_trail surface");
     check(!nm::isStateSurface(QStringLiteral("o0_id_a@render.pointsEmit")),
           "isStateSurface does not match non-particle _id_ surface");
+
+    // F11 uniformSpecs.type == "int" on 2.x (omitted under shaders 1) and automation int coercion.
+    const nm::Graph gNoise = nm::compileGraph(QStringLiteral("search synth\nnoise(seed: 1).write(o0)\nrender(o0)\n"), reg);
+    check(!gNoise.passes.isEmpty()
+              && gNoise.passes[0].uniformSpecs.value(QStringLiteral("seed")).toObject()
+                     .value(QStringLiteral("type")).toString() == QStringLiteral("int"),
+          "2.x uniformSpecs emits type:\"int\" for int globals");
+    const nm::Graph gNoise1x = nm::compileGraph(QStringLiteral("search synth\nshaders 1\nnoise(seed: 1).write(o0)\nrender(o0)\n"), reg);
+    check(!gNoise1x.passes.isEmpty()
+              && !gNoise1x.passes[0].uniformSpecs.value(QStringLiteral("seed")).toObject()
+                      .contains(QStringLiteral("type")),
+          "shaders 1 omits type on non-choice uniformSpecs");
+
+    nm::Backend backend;
+    const QJsonObject osc{
+        {QStringLiteral("type"), QStringLiteral("Oscillator")},
+        {QStringLiteral("oscType"), 2},
+        {QStringLiteral("speed"), 1},
+        {QStringLiteral("offset"), 0},
+        {QStringLiteral("min"), 0},
+        {QStringLiteral("max"), 1},
+    };
+    const QJsonObject intSpec{
+        {QStringLiteral("type"), QStringLiteral("int")},
+        {QStringLiteral("min"), -5},
+        {QStringLiteral("max"), 5},
+    };
+    check(backend.resolveUniformValue(osc, 0.25, intSpec).toDouble() == -2.0,
+          "Backend::resolveUniformValue rounds -2.5 to -2 for int uniformSpec");
+    check(backend.resolveUniformValue(osc, 0.75, intSpec).toDouble() == 3.0,
+          "Backend::resolveUniformValue rounds 2.5 to 3 for int uniformSpec");
 }
 
 } // namespace
