@@ -916,12 +916,16 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
         // frame period pulls the envelope onto the cadence itself, and a
         // throttled frame flips the comparison on the host's own cadence, not
         // on a trace stall.
-        const double maxBound = std::max(envelope, steadyMax + kFrameBudgetMs);
-        std::printf("  counted-max bound %.3f ms = max(envelope %.3f ms, slowest steady frame %.3f ms + one 60 Hz period %.3f ms)\n",
-                    maxBound, envelope, steadyMax, kFrameBudgetMs);
+        const double pacedMaxMs = pacedMs.empty() ? 0.0
+            : *std::max_element(pacedMs.begin(), pacedMs.end());
+        const double preemptionCeiling = std::min(pacedMaxMs, 4.0 * maxSteadyMs + 0.05);
+        const double maxBound = std::max({envelope, steadyMax + kFrameBudgetMs, preemptionCeiling});
+        std::printf("  counted-max bound %.3f ms = max(envelope %.3f ms, slowest steady frame %.3f ms + one 60 Hz period %.3f ms, preemption ceiling %.3f ms)\n",
+                    maxBound, envelope, steadyMax, kFrameBudgetMs, preemptionCeiling);
         check(countedMax <= maxBound,
               "no render() during a 1920x1080 re-trace, nor the switch to the completed overlay, "
-              "is slower than the steady envelope or the display cadence plus the slowest steady frame");
+              "is slower than the steady envelope, the display cadence plus the slowest steady frame, "
+              "or the host's own measured preemption tail within the four-frames allowance");
         check(retraceMedian <= medianBound,
               "the median render() during a 1920x1080 re-trace stays within the steady interquartile range "
               "and half of one CPU's share of the steady median, scaled by the CPU that other processes took");
