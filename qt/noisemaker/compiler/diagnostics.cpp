@@ -28,6 +28,7 @@ const QMap<QString, DiagnosticInfo>& diagTable() {
         {QStringLiteral("P008"), {"Unknown subchain argument key", "warning", "parser"}},
         {QStringLiteral("P009"), {"Duplicate subchain argument key", "warning", "parser"}},
         {QStringLiteral("P010"), {"Missing ',' between subchain arguments", "warning", "parser"}},
+        {QStringLiteral("P014"), {"Invalid shaders directive", "error", "parser"}},
         {QStringLiteral("S001"), {"Unknown identifier", "error", "semantic"}},
         {QStringLiteral("S002"), {"Argument out of range", "warning", "semantic"}},
         {QStringLiteral("S003"), {"Variable used before assignment", "error", "semantic"}},
@@ -37,6 +38,8 @@ const QMap<QString, DiagnosticInfo>& diagTable() {
         {QStringLiteral("S007"), {"Deprecated parameter alias", "warning", "semantic"}},
         {QStringLiteral("S008"), {"Deprecated effect", "warning", "semantic"}},
         {QStringLiteral("S009"), {"Too many positional arguments", "warning", "semantic"}},
+        {QStringLiteral("S010"), {"Duplicate element identity", "error", "semantic"}},
+        {QStringLiteral("S016"), {"Discrete integer out of range", "error", "semantic"}},
         {QStringLiteral("R001"), {"Runtime error", "error", "runtime"}},
     };
     return table;

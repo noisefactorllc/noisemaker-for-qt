@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 namespace nm {
 
@@ -299,7 +300,230 @@ QString formatDefineValue(const QJsonValue& value) {
     }
 }
 
+const char* const kSharedHashGlsl =
+    "// Bit-exact 32-bit unsigned integer hash, random, and lattice helpers (GLSL ES 3.00).\n"
+    "// Shared module shared/hash.glsl. Contains no version directive.\n"
+    "\n"
+    "uint nm_hash_u32(uint u) {\n"
+    "    uint state = u * 747796405u + 2891336453u;\n"
+    "    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;\n"
+    "    return (word >> 22u) ^ word;\n"
+    "}\n"
+    "\n"
+    "uint nm_hash_uvec2(uvec2 v) {\n"
+    "    return nm_hash_u32(v.x ^ nm_hash_u32(v.y));\n"
+    "}\n"
+    "\n"
+    "uint nm_hash_uvec3(uvec3 v) {\n"
+    "    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z)));\n"
+    "}\n"
+    "\n"
+    "uint nm_hash_uvec4(uvec4 v) {\n"
+    "    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z ^ nm_hash_u32(v.w))));\n"
+    "}\n"
+    "\n"
+    "uvec3 nm_pcg3d(uvec3 v) {\n"
+    "    v = v * 1664525u + 1013904223u;\n"
+    "    v.x += v.y * v.z;\n"
+    "    v.y += v.z * v.x;\n"
+    "    v.z += v.x * v.y;\n"
+    "    v ^= v >> 16u;\n"
+    "    v.x += v.y * v.z;\n"
+    "    v.y += v.z * v.x;\n"
+    "    v.z += v.x * v.y;\n"
+    "    return v;\n"
+    "}\n"
+    "\n"
+    "float nm_hash_to_unorm(uint h) {\n"
+    "    return float(h >> 8u) * (1.0 / 16777216.0);\n"
+    "}\n"
+    "\n"
+    "uint nm_seed_u32(int seed) {\n"
+    "    return uint(seed);\n"
+    "}\n"
+    "\n"
+    "uint nm_rand_u32(uint seed, uint index) {\n"
+    "    return nm_hash_uvec2(uvec2(seed, index));\n"
+    "}\n"
+    "\n"
+    "float nm_rand_f32(uint seed, uint index) {\n"
+    "    return nm_hash_to_unorm(nm_rand_u32(seed, index));\n"
+    "}\n"
+    "\n"
+    "int nm_lattice_i32(float x) {\n"
+    "    return int(floor(x));\n"
+    "}\n"
+    "\n"
+    "ivec2 nm_lattice_ivec2(vec2 p) {\n"
+    "    return ivec2(floor(p));\n"
+    "}\n"
+    "\n"
+    "ivec3 nm_lattice_ivec3(vec3 p) {\n"
+    "    return ivec3(floor(p));\n"
+    "}\n"
+    "\n"
+    "uint nm_cell_hash2(ivec2 cell, uint seed) {\n"
+    "    return nm_hash_uvec3(uvec3(uint(cell.x), uint(cell.y), seed));\n"
+    "}\n"
+    "\n"
+    "uint nm_cell_hash3(ivec3 cell, uint seed) {\n"
+    "    return nm_hash_uvec4(uvec4(uint(cell.x), uint(cell.y), uint(cell.z), seed));\n"
+    "}\n";
+
+bool isValidSharedIncludePath(const QString& relPath) {
+    if (!relPath.startsWith(QStringLiteral("shared/"))) return false;
+    if (relPath.contains(QLatin1Char('\\')) || relPath.contains(QStringLiteral(".."))) return false;
+    static const QRegularExpression safePath(QStringLiteral("^shared/[A-Za-z0-9_][A-Za-z0-9_/-]*\\.glsl$"));
+    if (!safePath.match(relPath).hasMatch()) return false;
+    const QStringList parts = relPath.split(QLatin1Char('/'));
+    for (const QString& part : parts) {
+        if (part.isEmpty() || part == QStringLiteral(".") || part == QStringLiteral("..")) return false;
+    }
+    return true;
+}
+
+QString expandShaderIncludesRecursive(const QString& source,
+                                      const QMap<QString, QString>& sharedSources,
+                                      const QString& shaderName,
+                                      QSet<QString>& visiting,
+                                      QSet<QString>& included) {
+    QString out;
+    out.reserve(source.size());
+    const int n = source.size();
+    int i = 0;
+    bool inBlockComment = false;
+    bool atLineStart = true;
+
+    while (i < n) {
+        const QChar c = source.at(i);
+        if (inBlockComment) {
+            out += c;
+            if (c == QLatin1Char('*') && i + 1 < n && source.at(i + 1) == QLatin1Char('/')) {
+                out += QLatin1Char('/');
+                i += 2;
+                inBlockComment = false;
+                continue;
+            }
+            if (c == QLatin1Char('\n')) {
+                atLineStart = true;
+            }
+            ++i;
+            continue;
+        }
+        if (c == QLatin1Char('/') && i + 1 < n && source.at(i + 1) == QLatin1Char('/')) {
+            while (i < n && source.at(i) != QLatin1Char('\n')) {
+                out += source.at(i++);
+            }
+            if (i < n && source.at(i) == QLatin1Char('\n')) {
+                out += source.at(i++);
+                atLineStart = true;
+            }
+            continue;
+        }
+        if (c == QLatin1Char('/') && i + 1 < n && source.at(i + 1) == QLatin1Char('*')) {
+            out += QStringLiteral("/*");
+            i += 2;
+            inBlockComment = true;
+            atLineStart = false;
+            continue;
+        }
+        if (atLineStart) {
+            int j = i;
+            while (j < n && (source.at(j) == QLatin1Char(' ') || source.at(j) == QLatin1Char('\t'))) {
+                ++j;
+            }
+            if (j < n && source.at(j) == QLatin1Char('#')) {
+                int k = j + 1;
+                while (k < n && (source.at(k) == QLatin1Char(' ') || source.at(k) == QLatin1Char('\t'))) {
+                    ++k;
+                }
+                const QString directive = QStringLiteral("include");
+                if (source.mid(k, directive.size()) == directive) {
+                    const int afterKw = k + directive.size();
+                    const bool boundary = afterKw >= n
+                        || !(source.at(afterKw).isLetterOrNumber() || source.at(afterKw) == QLatin1Char('_'));
+                    if (boundary) {
+                        int lineEnd = source.indexOf(QLatin1Char('\n'), j);
+                        const bool hasNewline = lineEnd >= 0;
+                        if (!hasNewline) lineEnd = n;
+                        QString line = source.mid(j, lineEnd - j);
+                        if (line.endsWith(QLatin1Char('\r'))) line.chop(1);
+                        static const QRegularExpression validIncludeRe(
+                            QStringLiteral("^#\\s*include\\s+\"([^\"]+)\"\\s*(?://.*)?$"));
+                        const QRegularExpressionMatch m = validIncludeRe.match(line);
+                        if (!m.hasMatch()) {
+                            throw std::runtime_error(
+                                QStringLiteral("Invalid #include directive in %1: %2")
+                                    .arg(shaderName, line)
+                                    .toStdString());
+                        }
+                        const QString target = m.captured(1);
+                        if (!isValidSharedIncludePath(target)) {
+                            throw std::runtime_error(
+                                QStringLiteral("Invalid #include path '%1' in %2: must be a normalized shared/*.glsl path")
+                                    .arg(target, shaderName)
+                                    .toStdString());
+                        }
+                        if (visiting.contains(target)) {
+                            throw std::runtime_error(
+                                QStringLiteral("Circular #include '%1' in %2")
+                                    .arg(target, shaderName)
+                                    .toStdString());
+                        }
+                        QString body;
+                        if (sharedSources.contains(target)) {
+                            body = sharedSources.value(target);
+                        } else if (target == QStringLiteral("shared/hash.glsl")) {
+                            body = QString::fromLatin1(kSharedHashGlsl);
+                        } else {
+                            throw std::runtime_error(
+                                QStringLiteral("Unknown shared shader include '%1' in %2")
+                                    .arg(target, shaderName)
+                                    .toStdString());
+                        }
+                        if (!included.contains(target)) {
+                            included.insert(target);
+                            visiting.insert(target);
+                            QString expandedBody = expandShaderIncludesRecursive(
+                                body, sharedSources, target, visiting, included);
+                            visiting.remove(target);
+                            out += expandedBody;
+                            if (!expandedBody.isEmpty() && !expandedBody.endsWith(QLatin1Char('\n'))) {
+                                out += QLatin1Char('\n');
+                            }
+                        }
+                        i = hasNewline ? (lineEnd + 1) : n;
+                        atLineStart = true;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        out += c;
+        if (c == QLatin1Char('\n')) {
+            atLineStart = true;
+        } else if (c != QLatin1Char(' ') && c != QLatin1Char('\t') && c != QLatin1Char('\r')) {
+            atLineStart = false;
+        }
+        ++i;
+    }
+    return out;
+}
+
 } // namespace
+
+QString builtinSharedHashGlsl() {
+    return QString::fromLatin1(kSharedHashGlsl);
+}
+
+QString expandShaderIncludes(const QString& source,
+                             const QMap<QString, QString>& sharedSources,
+                             const QString& shaderName) {
+    QSet<QString> visiting;
+    QSet<QString> included;
+    return expandShaderIncludesRecursive(source, sharedSources, shaderName, visiting, included);
+}
 
 bool shaderNeedsPackHalfPolyfill(const QString& source) {
     return containsWholeWord(source, QStringLiteral("packHalf2x16"))
@@ -307,10 +531,11 @@ bool shaderNeedsPackHalfPolyfill(const QString& source) {
 }
 
 QByteArray assembleShader(const QString& source, const QJsonObject& defines, bool needsPackPolyfill) {
+    const QString expandedSource = expandShaderIncludes(source);
     QString injected = QStringLiteral(
         "#version 330 core\nprecision highp float;\nprecision highp int;\n");
 
-    const QSet<QString> boolKeys = boolDefineKeys(source);
+    const QSet<QString> boolKeys = boolDefineKeys(expandedSource);
     for (auto it = defines.begin(); it != defines.end(); ++it) {
         const QString formatted = boolKeys.contains(it.key())
             ? (isTruthy(it.value()) ? QStringLiteral("true") : QStringLiteral("false"))
@@ -329,7 +554,7 @@ QByteArray assembleShader(const QString& source, const QJsonObject& defines, boo
     // "Shader assembly contract" / webgl2.js injectDefines ~L889-903).
     static const QRegularExpression versionLine(
         QStringLiteral("^\\s*#version.*$"), QRegularExpression::MultilineOption);
-    QString cleaned = source;
+    QString cleaned = expandedSource;
     const QRegularExpressionMatch match = versionLine.match(cleaned);
     if (match.hasMatch()) {
         cleaned.remove(match.capturedStart(), match.capturedLength());

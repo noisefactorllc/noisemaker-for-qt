@@ -2,9 +2,21 @@
 
 #include <QByteArray>
 #include <QJsonObject>
+#include <QMap>
 #include <QString>
 
 namespace nm {
+
+// Built-in shared/hash.glsl helper source (verbatim from shaders/shared/hash.glsl).
+QString builtinSharedHashGlsl();
+
+// Fail-closed, comment-aware preprocessor for `#include "shared/..."` directives.
+// Each unique shared module is expanded at most once across nested/sequential includes.
+// Throws std::runtime_error on malformed syntax, non-shared or traversal paths,
+// missing modules, or circular includes.
+QString expandShaderIncludes(const QString& source,
+                             const QMap<QString, QString>& sharedSources = {},
+                             const QString& shaderName = QStringLiteral("<shader>"));
 
 // True if `source` references packHalf2x16 or unpackHalf2x16 as a whole
 // identifier (not merely as a substring of a longer name). Combined with

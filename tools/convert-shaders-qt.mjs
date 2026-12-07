@@ -47,9 +47,11 @@ if (!process.env.NM_REFERENCE_ROOT) {
 }
 const REFERENCE_ROOT = resolve(process.env.NM_REFERENCE_ROOT)
 const EFFECTS_DIR = join(REFERENCE_ROOT, 'shaders', 'effects')
+const SHARED_DIR = join(REFERENCE_ROOT, 'shaders', 'shared')
 const OUT_DIR = process.env.NM_OUT_DIR
   ? resolve(process.env.NM_OUT_DIR)
   : resolve(__dirname, '..', 'qt', 'noisemaker', 'shaders', 'effects')
+const SHARED_OUT_DIR = resolve(OUT_DIR, '..', 'shared')
 
 function isDir (p) {
   try { return statSync(p).isDirectory() } catch { return false }
@@ -103,8 +105,23 @@ function main () {
     process.stderr.write(`[convert-shaders] ${ns}/${func}/glsl/${basename(srcPath)} -> shaders/effects/${ns}/${func}/${outName}${dryRun ? ' (dry-run)' : ''}\n`)
   }
 
+  let sharedModules = 0
+  if (isDir(SHARED_DIR)) {
+    for (const file of readdirSync(SHARED_DIR).sort()) {
+      if (!file.endsWith('.glsl')) continue
+      const srcPath = join(SHARED_DIR, file)
+      const outPath = join(SHARED_OUT_DIR, file)
+      if (!dryRun) {
+        mkdirSync(SHARED_OUT_DIR, { recursive: true })
+        copyFileSync(srcPath, outPath)
+      }
+      sharedModules++
+      process.stderr.write(`[convert-shaders] shared/${file} -> shaders/shared/${file}${dryRun ? ' (dry-run)' : ''}\n`)
+    }
+  }
+
   const glslDerived = copied - shared - staged
-  process.stderr.write(`\n[convert-shaders] ${glslDerived} effect program(s) (.glsl) + ${staged} stage-named pair file(s) (.vert/.frag) + ${shared} shared helper(s) = ${copied} total${dryRun ? ' (dry-run, nothing written)' : ''}\n`)
+  process.stderr.write(`\n[convert-shaders] ${glslDerived} effect program(s) (.glsl) + ${staged} stage-named pair file(s) (.vert/.frag) + ${shared} shared helper(s) + ${sharedModules} shared module(s) = ${copied + sharedModules} total${dryRun ? ' (dry-run, nothing written)' : ''}\n`)
   console.log(`COPIED ${copied} programs`)
 }
 

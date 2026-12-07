@@ -128,12 +128,12 @@ void testNonFiniteBindings() {
               "a non-finite binding is null before clamping against a positive minimum");
 
         for (const QString& parameter : {QStringLiteral("speed"), QStringLiteral("loopOffset")}) {
-            const auto unclamped = validate(binding + QStringLiteral("noise(%1: x)").arg(parameter));
-            const QJsonObject value = args(unclamped, 0, 0).value(parameter).toObject();
-            check(diags(unclamped).isEmpty()
-                      && value.value(QStringLiteral("_varRef")) == QStringLiteral("x")
-                      && value.value(QStringLiteral("value")).isNull(),
-                  "a non-finite binding preserves null when no bound clamps it");
+            const auto rejected = validate(binding + QStringLiteral("noise(%1: x)").arg(parameter));
+            bool hasS016 = false;
+            for (const QJsonValue& d : diags(rejected)) {
+                if (d.toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S016")) hasS016 = true;
+            }
+            check(hasS016, "a non-finite binding on an int parameter emits S016 under 2.x discrete integer rules");
         }
         const auto adjusted = validate(binding + QStringLiteral("noise().adjust(brightness: x)"));
         check(diags(adjusted).isEmpty()
@@ -141,14 +141,15 @@ void testNonFiniteBindings() {
                          .value(QStringLiteral("value")).isNull(),
               "a non-finite binding stays null under a negative minimum");
         const auto shape = validate(binding + QStringLiteral("cellNoise(shape: x)"));
-        check(diags(shape).isEmpty()
-                  && args(shape, 0, 0).value(QStringLiteral("shape")).toObject()
-                         .value(QStringLiteral("value")).isNull(),
-              "a non-finite choice binding stays null without a range warning");
+        bool shapeS016 = false;
+        for (const QJsonValue& d : diags(shape)) {
+            if (d.toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S016")) shapeS016 = true;
+        }
+        check(shapeS016, "a non-finite int choice binding emits S016 under 2.x discrete integer rules");
     }
 
-    const auto alias = validate(QStringLiteral("let x = 1 / 0; let y = x; noise(speed: y)"));
-    const QJsonObject aliasValue = args(alias, 0, 0).value(QStringLiteral("speed")).toObject();
+    const auto alias = validate(QStringLiteral("let x = 1 / 0; let y = x; noise().adjust(brightness: y)"));
+    const QJsonObject aliasValue = args(alias, 0, 1).value(QStringLiteral("brightness")).toObject();
     check(diags(alias).isEmpty() && aliasValue.value(QStringLiteral("_varRef")) == QStringLiteral("y")
               && aliasValue.value(QStringLiteral("value")).isNull(),
           "identifier substitution preserves null and the consuming variable reference");

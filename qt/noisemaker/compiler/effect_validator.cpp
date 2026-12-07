@@ -68,7 +68,7 @@ const QStringList& uiControls() {
     static const QStringList controls = {
         QStringLiteral("slider"), QStringLiteral("checkbox"), QStringLiteral("dropdown"),
         QStringLiteral("color"),  QStringLiteral("button"),   QStringLiteral("vector3"),
-        QStringLiteral("vec3"),
+        QStringLiteral("vec3"),   QStringLiteral("surface"),
     };
     return controls;
 }
@@ -96,10 +96,12 @@ const QStringList& globalSpecKeys() {
     static const QStringList keys = {
         QStringLiteral("type"), QStringLiteral("default"), QStringLiteral("uniform"),
         QStringLiteral("define"), QStringLiteral("choices"), QStringLiteral("enum"),
+        QStringLiteral("displayOrder"),
         QStringLiteral("min"), QStringLiteral("max"), QStringLiteral("step"),
         QStringLiteral("zero"), QStringLiteral("randMin"), QStringLiteral("randMax"),
         QStringLiteral("randChance"), QStringLiteral("randChoices"),
-        QStringLiteral("colorModeUniform"), QStringLiteral("ui"),
+        QStringLiteral("colorModeUniform"), QStringLiteral("inheritsSeed"),
+        QStringLiteral("unset"), QStringLiteral("ui"),
     };
     return keys;
 }
@@ -203,19 +205,25 @@ const QStringList& dimSpecKeys() {
     return keys;
 }
 
-// Top-level grammar keys (reference TOP_LEVEL_KEYS) plus the port-authored
-// `starter` bootstrap metadata (see effect_validator.h).
+// Top-level grammar keys (reference TOP_LEVEL_KEYS) plus Portable Effect
+// envelope keys and the port-authored `starter` bootstrap metadata.
 const QStringList& topLevelKeys() {
     static const QStringList keys = {
+        QStringLiteral("format"), QStringLiteral("version"),
         QStringLiteral("name"), QStringLiteral("namespace"), QStringLiteral("func"),
-        QStringLiteral("description"), QStringLiteral("tags"), QStringLiteral("globals"),
+        QStringLiteral("description"), QStringLiteral("feature"), QStringLiteral("tags"),
+        QStringLiteral("loopLevel"), QStringLiteral("globals"),
         QStringLiteral("passes"), QStringLiteral("textures"), QStringLiteral("textures3d"),
         QStringLiteral("shaders"), QStringLiteral("uniformLayout"), QStringLiteral("uniformLayouts"),
         QStringLiteral("paramAliases"),
         QStringLiteral("openCategories"),
         QStringLiteral("defaultProgram"), QStringLiteral("hidden"), QStringLiteral("deprecatedBy"),
         QStringLiteral("externalTexture"), QStringLiteral("externalMesh"),
-        QStringLiteral("builtinMeshes"), QStringLiteral("outputTex3d"), QStringLiteral("outputGeo"),
+        QStringLiteral("builtinMeshes"), QStringLiteral("outputTex"), QStringLiteral("outputTex3d"),
+        QStringLiteral("outputGeo"), QStringLiteral("outputXyz"), QStringLiteral("outputVel"),
+        QStringLiteral("outputRgba"), QStringLiteral("cooperatingGroups"),
+        QStringLiteral("tiling"), QStringLiteral("tilingReason"), QStringLiteral("samplingRadius"),
+        QStringLiteral("capabilities"), QStringLiteral("includes"),
         QStringLiteral("state"), QStringLiteral("uniforms"),
         QStringLiteral("onInit"), QStringLiteral("onUpdate"), QStringLiteral("onDestroy"),
         QStringLiteral("asyncInit"),
@@ -230,6 +238,7 @@ const QStringList& pipelineInputs() {
     static const QStringList inputs = {
         QStringLiteral("inputTex"), QStringLiteral("inputTex3d"), QStringLiteral("inputGeo"),
         QStringLiteral("inputXyz"), QStringLiteral("inputVel"),  QStringLiteral("inputRgba"),
+        QStringLiteral("inputColor"),
         QStringLiteral("noise"),    QStringLiteral("midiNoteGrid"), QStringLiteral("feedback"),
         QStringLiteral("selfTex"),  QStringLiteral("outputTex"), QStringLiteral("none"),
     };
@@ -240,6 +249,8 @@ const QStringList& pipelineOutputs() {
     static const QStringList outputs = {
         QStringLiteral("outputTex"), QStringLiteral("outputTex3d"), QStringLiteral("outputXyz"),
         QStringLiteral("outputVel"), QStringLiteral("outputRgba"),
+        QStringLiteral("inputTex3d"), QStringLiteral("inputGeo"), QStringLiteral("inputXyz"),
+        QStringLiteral("inputVel"), QStringLiteral("inputRgba"),
     };
     return outputs;
 }
@@ -1550,6 +1561,18 @@ std::vector<std::string> validateEffectDefinition(const QJsonValue& def) {
         }
     }
 
+    // --- Portable Effect envelope (fail-closed) ---
+    if (source.contains(QStringLiteral("format")) || source.contains(QStringLiteral("version"))) {
+        const QJsonValue fmt = source.value(QStringLiteral("format"));
+        if (!fmt.isString() || fmt.toString() != QStringLiteral("noisemaker-portable-effect")) {
+            errors.push_back("\"format\" must be \"noisemaker-portable-effect\"");
+        }
+        const QJsonValue ver = source.value(QStringLiteral("version"));
+        if (!isJsInteger(ver) || (ver.toDouble() != 1.0 && ver.toDouble() != 2.0)) {
+            errors.push_back("\"version\" must be integer 1 or 2");
+        }
+    }
+
     // --- name (existing message preserved) ---
     if (!isNonEmptyString(source.value(QStringLiteral("name")))) {
         errors.push_back("Missing or invalid \"name\" property");
@@ -1692,9 +1715,102 @@ std::vector<std::string> validateEffectDefinition(const QJsonValue& def) {
     // --- globals ---
     validateGlobals(globalsV, errors, context);
 
+    // --- cooperatingGroups ---
+    const QJsonValue coopV = source.value(QStringLiteral("cooperatingGroups"));
+    if (!coopV.isUndefined()) {
+        static const QStringList kGroupRoles = {
+            QStringLiteral("owner"), QStringLiteral("writer"), QStringLiteral("reader"),
+            QStringLiteral("reader-writer"), QStringLiteral("host-filled"),
+        };
+        static const QStringList kResourceRoles = {
+            QStringLiteral("read"), QStringLiteral("write"), QStringLiteral("read-write"),
+            QStringLiteral("host-filled"),
+        };
+        if (!coopV.isArray() || coopV.toArray().isEmpty()) {
+            errors.push_back("\"cooperatingGroups\" must be a non-empty array");
+        } else {
+            const QJsonArray arr = coopV.toArray();
+            QSet<QString> seenGroups;
+            for (int i = 0; i < arr.size(); ++i) {
+                const QJsonValue ev = arr.at(i);
+                const std::string label = "cooperatingGroups[" + numToStd(i) + "]";
+                if (!ev.isObject()) {
+                    errors.push_back(label + ": must be an object");
+                    continue;
+                }
+                const QJsonObject eo = ev.toObject();
+                const QJsonValue grp = eo.value(QStringLiteral("group"));
+                if (!isNonEmptyString(grp)) {
+                    errors.push_back(label + ": \"group\" must be a DSL identifier");
+                } else if (seenGroups.contains(grp.toString())) {
+                    errors.push_back(label + ": duplicate group '" + toStd(grp.toString()) + "'");
+                } else {
+                    seenGroups.insert(grp.toString());
+                }
+                const QJsonValue role = eo.value(QStringLiteral("role"));
+                if (!role.isString() || !kGroupRoles.contains(role.toString())) {
+                    errors.push_back(label + ": invalid \"role\"");
+                }
+                const QJsonValue res = eo.value(QStringLiteral("resources"));
+                if (!res.isObject() || res.toObject().isEmpty()) {
+                    errors.push_back(label + ": \"resources\" must be a non-empty object");
+                } else {
+                    const QJsonObject ro = res.toObject();
+                    for (auto rit = ro.constBegin(); rit != ro.constEnd(); ++rit) {
+                        if (!rit.value().isString() || !kResourceRoles.contains(rit.value().toString())) {
+                            errors.push_back(label + ": invalid resource role for '" + toStd(rit.key()) + "'");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- tiling / loopLevel metadata ---
+    const QJsonValue tilingV = source.value(QStringLiteral("tiling"));
+    if (!tilingV.isUndefined()) {
+        if (!tilingV.isString()
+            || (tilingV.toString() != QStringLiteral("exact")
+                && tilingV.toString() != QStringLiteral("overlap")
+                && tilingV.toString() != QStringLiteral("none"))) {
+            errors.push_back("\"tiling\" must be one of exact, overlap, none");
+        }
+    }
+    const QJsonValue tilingReasonV = source.value(QStringLiteral("tilingReason"));
+    if (!tilingReasonV.isUndefined() && !tilingReasonV.isString()) {
+        errors.push_back("\"tilingReason\" must be a string");
+    }
+    const QJsonValue samplingRadiusV = source.value(QStringLiteral("samplingRadius"));
+    if (!samplingRadiusV.isUndefined() && (!isFiniteNumber(samplingRadiusV) || samplingRadiusV.toDouble() < 0.0)) {
+        errors.push_back("\"samplingRadius\" must be a non-negative finite number");
+    }
+    const QJsonValue loopLevelV = source.value(QStringLiteral("loopLevel"));
+    if (!loopLevelV.isUndefined()
+        && (!loopLevelV.isString()
+            || (loopLevelV.toString() != QStringLiteral("noise")
+                && loopLevelV.toString() != QStringLiteral("exact")))) {
+        errors.push_back("\"loopLevel\" must be one of noise, exact");
+    }
+
     // --- passes ---
     const QJsonValue passes = source.value(QStringLiteral("passes"));
-    if (!passes.isArray() || passes.toArray().isEmpty()) {
+    const bool isPortableEnvelope = source.value(QStringLiteral("format")).toString()
+        == QStringLiteral("noisemaker-portable-effect");
+    if (isPortableEnvelope && passes.isObject() && !passes.toObject().isEmpty()) {
+        const QJsonObject passesObj = passes.toObject();
+        int index = 0;
+        for (auto it = passesObj.constBegin(); it != passesObj.constEnd(); ++it, ++index) {
+            if (it.value().isObject()) {
+                QJsonObject pObj = it.value().toObject();
+                if (!pObj.contains(QStringLiteral("name"))) {
+                    pObj.insert(QStringLiteral("name"), it.key());
+                }
+                validatePass(source, pObj, index, errors, context);
+            } else {
+                errors.push_back("Pass " + numToStd(index) + ": must be an object");
+            }
+        }
+    } else if (!passes.isArray() || passes.toArray().isEmpty()) {
         errors.push_back("Missing or empty \"passes\" array");
     } else {
         const QJsonArray passesArr = passes.toArray();

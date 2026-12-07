@@ -4,6 +4,7 @@
 #include "diagnostics.h"
 #include "tokens.h"
 
+#include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
 #include <QVector>
@@ -176,6 +177,8 @@ private:
     QJsonArray namespaceImports_;
     QJsonObject namespaceDefault_;
     bool hasNamespaceDefault_ = false;
+    bool hasShaders_ = false;
+    QJsonObject shadersDirective_;
 
     // --- cursor helpers ---------------------------------------------
     bool inBounds(int idx) const { return idx >= 0 && idx < tokens_.size(); }
@@ -291,6 +294,8 @@ private:
 
     QJsonObject parseRenderDirective();
     void parseSearchDirective();
+    bool isShadersDirectiveStart() const;
+    void parseShadersDirective(bool hasOtherStatements);
     void validateNamespace(const Token& token);
     QJsonArray parseBlock();
     QJsonObject parseStatement();
@@ -372,6 +377,10 @@ QJsonObject Parser::parseProgram() {
             parseSearchDirective();
             continue;
         }
+        if (isShadersDirectiveStart()) {
+            parseShadersDirective(!plans.isEmpty() || !vars.isEmpty() || hasRender);
+            continue;
+        }
         if (peek().type == TokenType::RENDER) {
             // consumeRender() inlined: the reference's "Duplicate render()"
             // guard is unreachable given the unconditional `break` right
@@ -419,6 +428,7 @@ QJsonObject Parser::parseProgram() {
     program.insert(QStringLiteral("plans"), plans);
     program.insert(QStringLiteral("render"), hasRender ? QJsonValue(render) : QJsonValue(QJsonValue::Null));
     if (!vars.isEmpty()) program.insert(QStringLiteral("vars"), vars);
+    if (hasShaders_) program.insert(QStringLiteral("shaders"), shadersDirective_);
     if (!trailingComments.isEmpty()) program.insert(QStringLiteral("trailingComments"), trailingComments);
 
     QJsonArray searchOrderJson;
@@ -479,6 +489,67 @@ void Parser::parseSearchDirective() {
     namespaceDefault_.insert(QStringLiteral("explicit"), true);
     hasNamespaceDefault_ = true;
 
+    while (peek().type == TokenType::SEMICOLON) advance();
+}
+
+bool Parser::isShadersDirectiveStart() const {
+    const Token& t = peek();
+    if (t.type != TokenType::IDENT || t.lexeme != QStringLiteral("shaders")) return false;
+    const QString next = typeAt(current_ + 1);
+    return next != TokenType::LPAREN && next != TokenType::DOT;
+}
+
+void Parser::parseShadersDirective(bool hasOtherStatements) {
+    static const QRegularExpression shadersVersionRe(QStringLiteral("^1(?:\\.(?:0|[1-9][0-9]*)){0,2}$"));
+    const Token t = advance(); // consume 'shaders'
+    if (hasShaders_) {
+        throw parserErrorAt(QStringLiteral("P014"),
+                            QStringLiteral("Only one shaders directive is allowed per program"), t);
+    }
+    if (hasOtherStatements) {
+        throw parserErrorAt(QStringLiteral("P014"),
+                            QStringLiteral("'shaders' directive must appear before other statements"), t);
+    }
+    if (!hasSearch_) {
+        throw parserErrorAt(QStringLiteral("P014"),
+                            QStringLiteral("'shaders' directive must follow the search directive"), t);
+    }
+    const Token first = peek();
+    if (first.type != TokenType::NUMBER || first.line != t.line) {
+        throw parserErrorAt(QStringLiteral("P014"),
+                            QStringLiteral("The shaders version must be a 1.x version (1, 1.0, or 1.0.353)"), first);
+    }
+    Token prev = advance();
+    QString version = prev.lexeme;
+    while (peek().type == TokenType::NUMBER
+           && peek().lexeme.startsWith(QLatin1Char('.'))
+           && peek().line == prev.line
+           && peek().col == prev.col + prev.lexeme.size()) {
+        prev = advance();
+        version += prev.lexeme;
+    }
+    const Token trailing = peek();
+    if (trailing.line == t.line
+        && trailing.type != TokenType::EOF_
+        && trailing.type != TokenType::SEMICOLON
+        && trailing.type != TokenType::COMMENT) {
+        throw parserErrorAt(QStringLiteral("P014"),
+                            QStringLiteral("Unexpected token '%1' in shaders directive").arg(trailing.lexeme),
+                            trailing);
+    }
+    if (!shadersVersionRe.match(version).hasMatch()) {
+        throw parserErrorAt(QStringLiteral("P014"),
+                            QStringLiteral("The shaders version '%1' must be a 1.x version (1, 1.0, or 1.0.353)").arg(version),
+                            first);
+    }
+    QJsonObject loc;
+    loc.insert(QStringLiteral("line"), t.line);
+    loc.insert(QStringLiteral("col"), t.col);
+    QJsonObject directive;
+    directive.insert(QStringLiteral("value"), version);
+    directive.insert(QStringLiteral("loc"), loc);
+    shadersDirective_ = directive;
+    hasShaders_ = true;
     while (peek().type == TokenType::SEMICOLON) advance();
 }
 

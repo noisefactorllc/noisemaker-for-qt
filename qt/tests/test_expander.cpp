@@ -439,37 +439,42 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Numeric define promotion must preserve JSON's full number range and
-    // serialize non-finite results as null, as the pinned graph oracle does.
+    // Numeric define promotion for integer globals follows 2.x discrete integer
+    // coercion: non-finite and |round(x)| >= 2^24 fail compilation with S016,
+    // while in-range fractional numbers round via JS Math.round.
     {
-        struct DefineCase {
+        for (const char* expr : {"1 / 0", "-1 / 0", "0 / 0", "2147483648", "-2147483649"}) {
+            const QString src = QStringLiteral("search synth\nnoise(loopOffset: %1).write(o0)\nrender(o0)\n")
+                                    .arg(QString::fromLatin1(expr));
+            bool rejectedS016 = false;
+            try {
+                (void)nm::compileGraphJson(src, registry());
+            } catch (const nm::CompilationError& e) {
+                for (const QJsonValue& dv : e.diagnostics()) {
+                    if (dv.toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S016")) {
+                        rejectedS016 = true;
+                    }
+                }
+            }
+            const QByteArray label = QByteArray("define promotion rejects out-of-domain int ") + expr + " with S016";
+            check(rejectedS016, label.constData());
+        }
+        struct RoundCase {
             const char* expression;
-            bool nullExpected;
             double numberExpected;
         };
-        const DefineCase cases[] = {
-            {"1 / 0", true, 0.0},
-            {"-1 / 0", true, 0.0},
-            {"0 / 0", true, 0.0},
-            {"2147483648", false, 2147483648.0},
-            {"-2147483649", false, -2147483649.0},
-            {"300.75", false, 300.0},
-            {"-300.75", false, -300.0},
+        const RoundCase roundCases[] = {
+            {"300.75", 301.0},
+            {"-300.75", -301.0},
         };
-        for (const DefineCase& c : cases) {
+        for (const RoundCase& c : roundCases) {
             const QString src = QStringLiteral("search synth\nnoise(loopOffset: %1).write(o0)\nrender(o0)\n")
                                     .arg(QString::fromLatin1(c.expression));
-            try {
-                const QJsonObject graph = nm::compileGraphJson(src, registry());
-                const QJsonObject effectPass = graph.value(QStringLiteral("passes")).toArray().at(0).toObject();
-                const QJsonValue value = effectPass.value(QStringLiteral("defines")).toObject().value(QStringLiteral("LOOP_OFFSET"));
-                const QByteArray label = QByteArray("define promotion for ") + c.expression;
-                check(c.nullExpected ? value.isNull() : value.isDouble() && value.toDouble() == c.numberExpected,
-                      label.constData());
-            } catch (const std::exception& e) {
-                const QByteArray label = QByteArray("define promotion threw for ") + c.expression + ": " + e.what();
-                check(false, label.constData());
-            }
+            const QJsonObject graph = nm::compileGraphJson(src, registry());
+            const QJsonObject effectPass = graph.value(QStringLiteral("passes")).toArray().at(0).toObject();
+            const QJsonValue value = effectPass.value(QStringLiteral("defines")).toObject().value(QStringLiteral("LOOP_OFFSET"));
+            const QByteArray label = QByteArray("define promotion rounds ") + c.expression;
+            check(value.isDouble() && value.toDouble() == c.numberExpected, label.constData());
         }
     }
 

@@ -1,4 +1,5 @@
 #include "validator.h"
+#include "discrete_int.h"
 #include "js_number.h"
 
 #include "ast.h"
@@ -327,6 +328,9 @@ private:
     QSet<QString> reportedAutomationCycles_;
     QStringList programSearchOrder_;
     int tempIndex_ = 0;
+    QString shadersVersion_;
+    bool isLegacy1x_ = false;
+    QSet<QString> seenElementIds_;
 
     // Statement-order let declaration (reference 9cc041d0, GAP-011): a
     // top-level chain sees only the lets written before it, and the latest
@@ -345,6 +349,7 @@ private:
 
     // -------------------------------------------------- diagnostics
     void pushDiag(const QString& code, const QJsonValue& node, const QString& message = QString());
+    bool recordElementId(const QJsonValue& id, const QJsonValue& element, QJsonObject& args);
     static QString extractIdentifierName(const QJsonValue& node);
     void declareVarsBefore(int planIndex);
     void reportReadsBeforeLet(const QJsonValue& node);
@@ -386,7 +391,8 @@ private:
     // `channel: a` must read back as written.
     bool isOwnChoice(const ParamDef& def, const QString& name);
     QJsonValue resolveArgs(QJsonArray& chain, const OpSpec& spec, const QJsonObject& call, const QString& opName,
-                            const QJsonObject& original, QJsonObject& args, const QString& writeName);
+                            const QJsonObject& original, QJsonObject& args, const QString& writeName,
+                            QJsonArray* authoredInputs = nullptr, bool* duplicateId = nullptr);
     void resolveSurfaceArg(QJsonArray& chain, const ParamDef& def, const QJsonValue& node, const QJsonObject& call,
                             QJsonObject& args, const QString& argKey, const QString& writeName);
     static bool isVecColorConstructor(const ParamDef& def, const QJsonValue& node);
@@ -619,13 +625,26 @@ bool isWrittenMixed(const QJsonObject& call) {
         && !call.value(QStringLiteral("kwargs")).toObject().isEmpty();
 }
 
-void keepElementId(const QJsonValue& id, QJsonObject& args) {
+bool Validator::recordElementId(const QJsonValue& id, const QJsonValue& element, QJsonObject& args) {
+    if (id.isUndefined()) return false;
     static const QRegularExpression pattern(QStringLiteral("^[A-Za-z][A-Za-z0-9_]*$"));
     const QJsonObject node = id.toObject();
-    if (nodeType(id) == NodeKind::String && !node.contains(QStringLiteral("_varRef"))
-        && pattern.match(node.value(QStringLiteral("value")).toString()).hasMatch()) {
-        args.insert(QStringLiteral("_id"), node.value(QStringLiteral("value")));
+    const QJsonValue at = node.contains(QStringLiteral("loc")) ? id : element;
+    if (nodeType(id) != NodeKind::String || node.contains(QStringLiteral("_varRef"))
+        || !pattern.match(node.value(QStringLiteral("value")).toString()).hasMatch()) {
+        pushDiag(QStringLiteral("S001"), at,
+                 QStringLiteral("_id: takes a string literal of letters, digits and '_' that starts with a letter"));
+        return false;
     }
+    const QString idStr = node.value(QStringLiteral("value")).toString();
+    args.insert(QStringLiteral("_id"), idStr);
+    if (seenElementIds_.contains(idStr)) {
+        pushDiag(QStringLiteral("S010"), at,
+                 QStringLiteral("Duplicate element identity '%1'").arg(idStr));
+        return true;
+    }
+    seenElementIds_.insert(idStr);
+    return false;
 }
 
 QJsonValue Validator::resolveCall(QJsonObject call) {
@@ -1205,7 +1224,9 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
             if (original.value(QStringLiteral("_skip")).toBool(false)) stepArgs.insert(QStringLiteral("_skip"), true);
             QJsonObject step;
             step.insert(QStringLiteral("op"), QStringLiteral("_read"));
-            keepElementId(original.value(QStringLiteral("_id")), stepArgs);
+            if (recordElementId(original.value(QStringLiteral("_id")), originalVal, stepArgs)) {
+                step.insert(QStringLiteral("idDuplicate"), true);
+            }
             step.insert(QStringLiteral("args"), stepArgs);
             step.insert(QStringLiteral("from"), QJsonValue(QJsonValue::Null));
             step.insert(QStringLiteral("temp"), idx);
@@ -1240,7 +1261,9 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
             if (original.value(QStringLiteral("_skip")).toBool(false)) stepArgs.insert(QStringLiteral("_skip"), true);
             QJsonObject step;
             step.insert(QStringLiteral("op"), QStringLiteral("_read3d"));
-            keepElementId(original.value(QStringLiteral("_id")), stepArgs);
+            if (recordElementId(original.value(QStringLiteral("_id")), originalVal, stepArgs)) {
+                step.insert(QStringLiteral("idDuplicate"), true);
+            }
             step.insert(QStringLiteral("args"), stepArgs);
             step.insert(QStringLiteral("from"), QJsonValue(QJsonValue::Null));
             step.insert(QStringLiteral("temp"), idx);
@@ -1269,7 +1292,9 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
             stepArgs.insert(QStringLiteral("tex"), surface);
             QJsonObject step;
             step.insert(QStringLiteral("op"), QStringLiteral("_write"));
-            keepElementId(original.value(QStringLiteral("_id")), stepArgs);
+            if (recordElementId(original.value(QStringLiteral("_id")), originalVal, stepArgs)) {
+                step.insert(QStringLiteral("idDuplicate"), true);
+            }
             step.insert(QStringLiteral("args"), stepArgs);
             step.insert(QStringLiteral("from"), current);
             step.insert(QStringLiteral("temp"), idx);
@@ -1300,7 +1325,9 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
             stepArgs.insert(QStringLiteral("geo"), geo);
             QJsonObject step;
             step.insert(QStringLiteral("op"), QStringLiteral("_write3d"));
-            keepElementId(original.value(QStringLiteral("_id")), stepArgs);
+            if (recordElementId(original.value(QStringLiteral("_id")), originalVal, stepArgs)) {
+                step.insert(QStringLiteral("idDuplicate"), true);
+            }
             step.insert(QStringLiteral("args"), stepArgs);
             step.insert(QStringLiteral("from"), current);
             step.insert(QStringLiteral("temp"), idx);
@@ -1435,8 +1462,11 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
             continue;
         }
         const bool starterHasInput = starter && current != -1;
-        const int fromInput = starterHasInput ? -1 : current;
-        if (starterHasInput) pushDiag(QStringLiteral("S005"), originalVal);
+        const int fromInput = (starterHasInput && isLegacy1x_) ? -1 : current;
+        if (starterHasInput && isLegacy1x_) pushDiag(QStringLiteral("S005"), originalVal);
+        QJsonArray authoredInputs;
+        QJsonArray* authoredInputsPtr = (starterHasInput && !isLegacy1x_) ? &authoredInputs : nullptr;
+        bool duplicateId = false;
 
         // Resolve deprecated parameter aliases (reference lang/validator.js:
         // resolveParamAliases rewrites kw in place and warns S007 per hit).
@@ -1464,7 +1494,8 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
         }
 
         QJsonObject args;
-        const QJsonValue argSources = resolveArgs(chain, *spec, call, opName, original, args, writeName);
+        const QJsonValue argSources = resolveArgs(chain, *spec, call, opName, original, args, writeName,
+                                                   authoredInputsPtr, &duplicateId);
 
         const int idx = tempIndex_++;
         QJsonObject step;
@@ -1472,6 +1503,13 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
         step.insert(QStringLiteral("args"), args);
         step.insert(QStringLiteral("from"), fromInput == -1 ? QJsonValue(QJsonValue::Null) : QJsonValue(fromInput));
         step.insert(QStringLiteral("temp"), idx);
+        if (starterHasInput && !isLegacy1x_) {
+            step.insert(QStringLiteral("inlineStarter"), true);
+            step.insert(QStringLiteral("authoredInputs"), authoredInputs);
+        }
+        if (duplicateId) {
+            step.insert(QStringLiteral("idDuplicate"), true);
+        }
         const QJsonValue nsSnap = buildNamespaceSnapshot(callNs);
         if (!nsSnap.isUndefined()) step.insert(QStringLiteral("namespace"), nsSnap);
         if (original.contains(QStringLiteral("leadingComments"))) {
@@ -1497,7 +1535,7 @@ bool matchesRefPattern(const QString& name, const QString& prefix) {
 
 QJsonValue Validator::resolveArgs(QJsonArray& chain, const OpSpec& spec, const QJsonObject& call,
                                    const QString& opName, const QJsonObject& original, QJsonObject& args,
-                                   const QString& writeName) {
+                                   const QString& writeName, QJsonArray* authoredInputs, bool* duplicateId) {
     const bool hasKw = call.contains(QStringLiteral("kwargs"));
     QJsonObject kw = hasKw ? call.value(QStringLiteral("kwargs")).toObject() : QJsonObject();
     const QJsonArray callArgs = call.value(QStringLiteral("args")).toArray();
@@ -1532,6 +1570,11 @@ QJsonValue Validator::resolveArgs(QJsonArray& chain, const OpSpec& spec, const Q
         QJsonValue node(QJsonValue::Undefined);
         if (fromKeyword) node = kw.value(def.name);
         else if (posCursor < callArgs.size()) node = callArgs.at(posCursor++);
+        if (authoredInputs != nullptr && !node.isUndefined()
+            && (def.type == QStringLiteral("surface") || def.type == QStringLiteral("volume")
+                || def.type == QStringLiteral("geometry"))) {
+            authoredInputs->append(def.name);
+        }
         node = substitute(node);
         const QString argKey = def.name;
         if (fromKeyword) seen.insert(def.name);
@@ -1595,7 +1638,8 @@ QJsonValue Validator::resolveArgs(QJsonArray& chain, const OpSpec& spec, const Q
     }
 
     if (hasKw && kw.contains(QStringLiteral("_id"))) {
-        keepElementId(kw.value(QStringLiteral("_id")), args);
+        const bool dup = recordElementId(kw.value(QStringLiteral("_id")), original, args);
+        if (duplicateId != nullptr && dup) *duplicateId = true;
         seen.insert(QStringLiteral("_id"));
     }
     // _skip meta-argument (reference/02 SS6.14).
@@ -2079,8 +2123,43 @@ void Validator::resolveNumericArg(const ParamDef& def, const QJsonValue& node, c
     if (t == NodeKind::Number || t == NodeKind::Boolean) {
         const QJsonObject n = node.toObject();
         const bool nullNumber = t == NodeKind::Number && n.value(QStringLiteral("value")).isNull();
-        const double value = (t == NodeKind::Boolean) ? (n.value(QStringLiteral("value")).toBool() ? 1.0 : 0.0)
-                                                        : n.value(QStringLiteral("value")).toDouble();
+        const double rawValue = nullNumber
+            ? std::numeric_limits<double>::quiet_NaN()
+            : ((t == NodeKind::Boolean) ? (n.value(QStringLiteral("value")).toBool() ? 1.0 : 0.0)
+                                        : n.value(QStringLiteral("value")).toDouble());
+        if (def.type == QStringLiteral("int")) {
+            const nm::discrete::CoerceResult coerced = nm::discrete::coerce(rawValue, def.minValue, def.maxValue);
+            if (!coerced.ok) {
+                const QString gotStr = nullNumber ? QStringLiteral("null") : js::numberToString(rawValue);
+                const QString detail = !std::isfinite(rawValue)
+                    ? QStringLiteral("Integer parameter '%1' in %2() requires a finite number (got %3)")
+                          .arg(def.name, call.value(QStringLiteral("name")).toString(), gotStr)
+                    : QStringLiteral("Integer parameter '%1' in %2() must round to an exact integer within |value| < %3 (got %4)")
+                          .arg(def.name, call.value(QStringLiteral("name")).toString(),
+                               QString::number(static_cast<long long>(nm::discrete::kDiscreteIntLimit)), gotStr);
+                pushDiag(QStringLiteral("S016"), node, detail);
+                args.insert(argKey, def.defaultValue);
+                return;
+            }
+            if (coerced.outOfRange) {
+                pushDiag(QStringLiteral("S002"), node,
+                         QStringLiteral("Argument out of range for '%1' in %2() (got %3, clamped to %4)")
+                             .arg(def.name, call.value(QStringLiteral("name")).toString(),
+                                  js::numberToString(coerced.rounded),
+                                  js::numberToString(coerced.value)));
+            }
+            const QJsonValue resolved(coerced.value);
+            if (n.contains(QStringLiteral("_varRef"))) {
+                QJsonObject wrapped;
+                wrapped.insert(QStringLiteral("_varRef"), n.value(QStringLiteral("_varRef")));
+                wrapped.insert(QStringLiteral("value"), resolved);
+                args.insert(argKey, wrapped);
+            } else {
+                args.insert(argKey, resolved);
+            }
+            return;
+        }
+        const double value = nullNumber ? 0.0 : rawValue;
         const double clamped = clampValue(value, def.minValue, def.maxValue);
         if (clamped != value) {
             pushDiag(QStringLiteral("S002"), node,
@@ -2496,6 +2575,17 @@ QJsonValue Validator::compileAutomationDescriptor(const QJsonObject& node, int d
 // ---------------------------------------------------------------- entry point
 
 QJsonObject Validator::run(const QJsonObject& ast) {
+    const QJsonValue shadersVal = ast.value(QStringLiteral("shaders"));
+    if (shadersVal.isObject() && shadersVal.toObject().value(QStringLiteral("value")).isString()) {
+        shadersVersion_ = shadersVal.toObject().value(QStringLiteral("value")).toString();
+    } else if (shadersVal.isString()) {
+        shadersVersion_ = shadersVal.toString();
+    } else {
+        shadersVersion_.clear();
+    }
+    isLegacy1x_ = shadersVersion_.startsWith(QStringLiteral("1"));
+    seenElementIds_.clear();
+
     const QJsonValue renderVal = ast.value(QStringLiteral("render"));
     const QJsonValue render = renderVal.isObject() ? renderVal.toObject().value(QStringLiteral("name")) : QJsonValue(QJsonValue::Null);
 
@@ -2540,6 +2630,9 @@ QJsonObject Validator::run(const QJsonObject& ast) {
     QJsonArray searchNamespaces;
     for (const QString& ns : programSearchOrder_) searchNamespaces.append(ns);
     result.insert(QStringLiteral("searchNamespaces"), searchNamespaces);
+    if (!shadersVersion_.isEmpty()) {
+        result.insert(QStringLiteral("shaders"), shadersVersion_);
+    }
     if (ast.contains(QStringLiteral("trailingComments"))) {
         result.insert(QStringLiteral("trailingComments"), ast.value(QStringLiteral("trailingComments")));
     }

@@ -135,6 +135,12 @@ public:
     // definitions (missing, or not a data root).
     void loadAll(const QString& dataRoot);
 
+    // Registers a single effect definition from raw JSON bytes (including
+    // Portable Effect v1/v2 packages with array or object-keyed `passes`).
+    // Throws std::runtime_error if a Portable Effect envelope carries an
+    // unsupported `format` or `version`.
+    void registerEffectJson(const QByteArray& rawJson);
+
     // Default dataRoot for repo-root tools: the NOISEMAKER_QT_DATA_ROOT
     // environment variable when set, else CWD-relative "qt/noisemaker".
     // Embedding hosts should pass an explicit dataRoot to loadAll() (the

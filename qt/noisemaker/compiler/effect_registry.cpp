@@ -8,6 +8,7 @@
 #include <QJsonParseError>
 #include <QLatin1Char>
 
+#include <cmath>
 #include <stdexcept>
 
 namespace nm {
@@ -202,13 +203,53 @@ void EffectRegistry::loadAll(const QString& dataRoot) {
     }
 }
 
+void EffectRegistry::registerEffectJson(const QByteArray& rawJson) {
+    registerEffect(rawJson);
+}
+
 // Mirror of renderer/canvas.js registerEffectWithRuntime() (and
 // dump-registry.mjs/dump-validate.mjs's inlined re-implementation of it).
 void EffectRegistry::registerEffect(const QByteArray& rawJson) {
     QJsonParseError err{};
     const QJsonDocument doc = QJsonDocument::fromJson(rawJson, &err);
     if (err.error != QJsonParseError::NoError || !doc.isObject()) return;
-    const QJsonObject def = doc.object();
+    QJsonObject def = doc.object();
+
+    // Fail-closed Portable Effect v1/v2 admission.
+    if (def.contains(QStringLiteral("format")) || def.contains(QStringLiteral("version"))) {
+        const QJsonValue fmt = def.value(QStringLiteral("format"));
+        if (!fmt.isString() || fmt.toString() != QStringLiteral("noisemaker-portable-effect")) {
+            throw std::runtime_error("Unsupported Portable Effect format");
+        }
+        const QJsonValue ver = def.value(QStringLiteral("version"));
+        if (!ver.isDouble()) {
+            throw std::runtime_error("Unsupported Portable Effect version");
+        }
+        const double vd = ver.toDouble();
+        if (!std::isfinite(vd) || std::floor(vd) != vd || (vd != 1.0 && vd != 2.0)) {
+            throw std::runtime_error("Unsupported Portable Effect version");
+        }
+    }
+
+    // Normalize object-keyed Portable v2 `passes` map to pass array in source order.
+    const QJsonValue passesVal = def.value(QStringLiteral("passes"));
+    if (passesVal.isObject()) {
+        const QJsonObject passesObj = passesVal.toObject();
+        QStringList passNames = objectKeyOrder(QString::fromUtf8(rawJson), QStringLiteral("passes"));
+        if (passNames.size() != passesObj.size()) passNames = passesObj.keys();
+        QJsonArray normalizedPasses;
+        for (const QString& pname : passNames) {
+            const QJsonValue pv = passesObj.value(pname);
+            if (!pv.isObject()) continue;
+            QJsonObject passObj = pv.toObject();
+            if (!passObj.contains(QStringLiteral("name")) || !passObj.value(QStringLiteral("name")).isString()
+                || passObj.value(QStringLiteral("name")).toString().isEmpty()) {
+                passObj.insert(QStringLiteral("name"), pname);
+            }
+            normalizedPasses.append(passObj);
+        }
+        def.insert(QStringLiteral("passes"), normalizedPasses);
+    }
 
     const QString ns = def.value(QStringLiteral("namespace")).toString();
     const QString func = def.value(QStringLiteral("func")).toString();

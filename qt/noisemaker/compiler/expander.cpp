@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -279,7 +280,8 @@ namespace {
 
 class Expander {
 public:
-    explicit Expander(EffectRegistry& registry) : registry_(registry) {}
+    explicit Expander(EffectRegistry& registry, bool legacy1x = false)
+        : registry_(registry), legacy1x_(legacy1x) {}
 
     ExpandResult run(const QJsonArray& plans, const QJsonValue& renderDirective) {
         for (int planIndex = 0; planIndex < plans.size(); ++planIndex) {
@@ -308,6 +310,7 @@ public:
 
 private:
     EffectRegistry& registry_;
+    bool legacy1x_ = false;
     QVector<ExpandedPass> passes_;
     QJsonArray errors_;
     QJsonObject programs_;
@@ -333,23 +336,134 @@ private:
     QString currentInputRgba_;
     QJsonValue lastInlineWriteTarget_ = QJsonValue(QJsonValue::Null);
     QString currentParticlePipelineId_;
+    QString currentParticleHeightTex_;
+    QString currentParticleDiffuseTex_;
+    int currentParticleFieldActive_ = 0;
+    int currentParticleDiffuseActive_ = 0;
     QJsonObject pipelineUniforms_;
     QString chainScopeId_;
 
-    // GAP-059: per-plan private-state scoping. `globalTextureUsers_` maps each
-    // `global_` texture ref to the set of DISTINCT effects in the plan that name
-    // it; `seenEffects_` tracks effect instances already expanded in the plan;
-    // `sizeParamOwners_` maps each chain-scoped sizing param to the first node
-    // that sized private state from it. The next three carry the current step's
-    // instance scope into the scopeChainTex/dim::scope helpers.
+    struct CoopResourceInfo {
+        QString group;
+        QString role;
+        QString resourceRole;
+    };
+    struct ChainCoopGroup {
+        QString group;
+        QString scopeId;
+        int ownerStep = -1;
+        QString ownerOp;
+        QString ownerKey;
+    };
+
+    // Per-plan scoping state: cooperating groups under 2.x, legacy multi-effect
+    // name sharing under `shaders 1*`, and per-step identity/forwarding context.
     QHash<QString, QSet<QString>> globalTextureUsers_;
+    QHash<QString, ChainCoopGroup> chainCoopGroups_;
+    QHash<QString, QString> seenPrivateGlobals_;
     QSet<QString> seenEffects_;
     QHash<QString, QString> sizeParamOwners_;
     QString instanceScopeId_;
     QSet<QString> ownedTextures_;
     QString claimNodeId_;
+    QString currentStateKey_;
+    QJsonObject currentEffectDef_;
+    QJsonObject currentStep_;
+    QJsonObject currentStepArgs_;
+    QMap<QString, QString> inlineBoundInputs_;
+    bool currentCreatesParticleTextures_ = false;
+    QMap<QString, int> stepColorModeUniforms_;
 
     static QString nodeIdOf(int temp) { return QStringLiteral("node_%1").arg(temp); }
+    static QString elementStateKey(const QString& id, const QString& op) {
+        return QStringLiteral("id_") + id + QLatin1Char('@') + op;
+    }
+
+    static std::optional<CoopResourceInfo> findCooperatingGroupResource(const QJsonObject& effectDef,
+                                                                        const QString& texName) {
+        const QJsonValue groupsVal = effectDef.value(QStringLiteral("cooperatingGroups"));
+        if (groupsVal.isArray()) {
+            for (const QJsonValue& gv : groupsVal.toArray()) {
+                if (!gv.isObject()) continue;
+                const QJsonObject entry = gv.toObject();
+                const QJsonObject resources = entry.value(QStringLiteral("resources")).toObject();
+                if (resources.contains(texName)) {
+                    return CoopResourceInfo{
+                        entry.value(QStringLiteral("group")).toString(),
+                        entry.value(QStringLiteral("role")).toString(),
+                        resources.value(texName).toString(),
+                    };
+                }
+            }
+            return std::nullopt;
+        }
+        // Built-in cooperating groups for legacy JSON definitions predating explicit
+        // `cooperatingGroups` declarations (loop accumulator & mesh buffers only).
+        const QString ns = effectDef.value(QStringLiteral("namespace")).toString();
+        const QString func = effectDef.value(QStringLiteral("func")).toString();
+        if (ns == QStringLiteral("render") && func == QStringLiteral("loopBegin")
+            && texName == QStringLiteral("global_accum")) {
+            return CoopResourceInfo{QStringLiteral("loop"), QStringLiteral("owner"), QStringLiteral("read-write")};
+        }
+        if (ns == QStringLiteral("render") && func == QStringLiteral("loopEnd")
+            && texName == QStringLiteral("global_accum")) {
+            return CoopResourceInfo{QStringLiteral("loop"), QStringLiteral("reader-writer"), QStringLiteral("read-write")};
+        }
+        if (ns == QStringLiteral("render") && func == QStringLiteral("meshLoader")
+            && texName.startsWith(QStringLiteral("global_mesh"))) {
+            return CoopResourceInfo{QStringLiteral("mesh"), QStringLiteral("owner"), QStringLiteral("write")};
+        }
+        if (ns == QStringLiteral("render") && func == QStringLiteral("meshRender")
+            && texName.startsWith(QStringLiteral("global_mesh"))) {
+            return CoopResourceInfo{QStringLiteral("mesh"), QStringLiteral("reader"), QStringLiteral("read")};
+        }
+        return std::nullopt;
+    }
+
+    QHash<QString, ChainCoopGroup> collectChainCooperatingGroups(const QJsonArray& chain,
+                                                                  const QString& chainScopeId) const {
+        static const QSet<QString> kOwnerRoles = {
+            QStringLiteral("owner"), QStringLiteral("writer"), QStringLiteral("host-filled"),
+        };
+        QHash<QString, ChainCoopGroup> groups;
+        for (const QJsonValue& sv : chain) {
+            const QJsonObject step = sv.toObject();
+            if (step.value(QStringLiteral("builtin")).toBool(false)) continue;
+            const QJsonObject sArgs = step.value(QStringLiteral("args")).toObject();
+            if (sArgs.value(QStringLiteral("_skip")).toBool(false)) continue;
+            const QString op = step.value(QStringLiteral("op")).toString();
+            if (!registry_.hasEffect(op)) continue;
+            const QJsonObject effectDef = registry_.getEffect(op);
+            const QJsonValue cgVal = effectDef.value(QStringLiteral("cooperatingGroups"));
+            if (!cgVal.isArray()) continue;
+            const QJsonValue idVal = sArgs.value(QStringLiteral("_id"));
+            const bool validId = idVal.isString() && !idVal.toString().isEmpty()
+                && !step.value(QStringLiteral("idDuplicate")).toBool(false);
+            const QString stateKey = validId ? elementStateKey(idVal.toString(), op) : QString();
+            for (const QJsonValue& ev : cgVal.toArray()) {
+                if (!ev.isObject()) continue;
+                const QJsonObject entry = ev.toObject();
+                const QString group = entry.value(QStringLiteral("group")).toString();
+                if (group.isEmpty() || group == QStringLiteral("particles")) continue;
+                const bool isOwner = kOwnerRoles.contains(entry.value(QStringLiteral("role")).toString());
+                if (!groups.contains(group)) {
+                    ChainCoopGroup cg;
+                    cg.group = group;
+                    cg.scopeId = (isOwner && !stateKey.isEmpty()) ? stateKey : chainScopeId;
+                    cg.ownerStep = isOwner ? step.value(QStringLiteral("temp")).toInt() : -1;
+                    cg.ownerOp = isOwner ? op : QString();
+                    cg.ownerKey = isOwner ? stateKey : QString();
+                    groups.insert(group, cg);
+                } else if (isOwner && groups[group].ownerStep == -1) {
+                    if (!stateKey.isEmpty()) groups[group].scopeId = stateKey;
+                    groups[group].ownerStep = step.value(QStringLiteral("temp")).toInt();
+                    groups[group].ownerOp = op;
+                    groups[group].ownerKey = stateKey;
+                }
+            }
+        }
+        return groups;
+    }
 
     // GAP-059: find globals deliberately shared by different effects in a chain.
     // Mirrors the reference's collectGlobalTextureUsers: every non-builtin,
@@ -402,15 +516,115 @@ private:
         return users;
     }
 
-    // GAP-059: a global_ texture this effect owns that no OTHER effect in the
-    // chain names is private state. Read-only globals (external uploads) and
-    // textures shared across effects keep the chain scope.
+    // Under 2.x, two effects share a `global_*` texture only when both declare the
+    // same `cooperatingGroups` group and resource; any other owned `global_*` is private
+    // state (keyed by `_id` state key when present, else isolated per instance).
+    // Under `shaders 1*`, legacy multi-effect name sharing applies.
     bool isPrivateGlobal(const QString& texName) const {
-        return ownedTextures_.contains(texName) && globalTextureUsers_.value(texName).size() == 1;
+        if (!ownedTextures_.contains(texName)) return false;
+        if (legacy1x_) {
+            return globalTextureUsers_.value(texName).size() == 1;
+        }
+        const auto coop = findCooperatingGroupResource(currentEffectDef_, texName);
+        if (coop.has_value()) return false;
+        return true;
     }
 
     QString globalScope(const QString& texName) const {
-        return isPrivateGlobal(texName) ? instanceScopeId_ : chainScopeId_;
+        if (legacy1x_) {
+            return isPrivateGlobal(texName) ? instanceScopeId_ : chainScopeId_;
+        }
+        const auto coop = findCooperatingGroupResource(currentEffectDef_, texName);
+        if (coop.has_value() && coop->group != QStringLiteral("particles")) {
+            if (chainCoopGroups_.contains(coop->group)) {
+                return chainCoopGroups_.value(coop->group).scopeId;
+            }
+            return chainScopeId_;
+        }
+        if (isPrivateGlobal(texName)) {
+            if (!currentStateKey_.isEmpty()) return currentStateKey_;
+            const QString firstOwner = seenPrivateGlobals_.value(texName);
+            if (firstOwner.isEmpty() || firstOwner == claimNodeId_) return chainScopeId_;
+            return chainScopeId_ + QLatin1Char('_') + claimNodeId_;
+        }
+        return chainScopeId_;
+    }
+
+    QString localTexPrefix(const QString& nodeId) const {
+        return !currentStateKey_.isEmpty() ? currentStateKey_ : nodeId;
+    }
+
+    bool isParticleForwardedFlag(const QString& globalName, const QString& uniformName) const {
+        return !currentParticlePipelineId_.isEmpty()
+            && ((globalName == QStringLiteral("heightTex") && uniformName == QStringLiteral("fieldActive"))
+                || (globalName == QStringLiteral("diffuseTex") && uniformName == QStringLiteral("diffuseActive")));
+    }
+
+    bool isExplicitSurfaceArg(const QString& paramName) const {
+        if (inlineBoundInputs_.contains(paramName)) return true;
+        if (!currentStepArgs_.contains(paramName)) return false;
+        const QJsonObject rawKw = currentStep_.value(QStringLiteral("rawKwargs")).toObject();
+        if (rawKw.contains(paramName)) return true;
+        const QJsonObject aliases = currentEffectDef_.value(QStringLiteral("paramAliases")).toObject();
+        for (auto it = aliases.constBegin(); it != aliases.constEnd(); ++it) {
+            if (it.value().toString() == paramName && rawKw.contains(it.key())) return true;
+        }
+        const QJsonObject globalDef = currentEffectDef_.value(QStringLiteral("globals")).toObject()
+                                          .value(paramName).toObject();
+        const QJsonValue arg = currentStepArgs_.value(paramName);
+        const QString defVal = globalDef.value(QStringLiteral("default")).toString();
+        auto argName = [&]() -> QString {
+            if (arg.isString()) return arg.toString();
+            if (arg.isObject()) return arg.toObject().value(QStringLiteral("name")).toString();
+            return QString();
+        };
+        if (defVal == QStringLiteral("none")) {
+            return argName() != QStringLiteral("none");
+        }
+        if (defVal == QStringLiteral("inputTex") || defVal == QStringLiteral("inputColor")) {
+            const bool isPipelineDefault = (arg.isString() && arg.toString() == defVal)
+                || (arg.isObject() && arg.toObject().value(QStringLiteral("kind")).toString() == QStringLiteral("pipeline")
+                    && arg.toObject().value(QStringLiteral("name")).toString() == defVal);
+            return !isPipelineDefault;
+        }
+        return true;
+    }
+
+    bool shouldInheritParticleSurface(const QString& paramName) const {
+        if (currentParticlePipelineId_.isEmpty() || currentCreatesParticleTextures_) return false;
+        if (paramName != QStringLiteral("heightTex") && paramName != QStringLiteral("diffuseTex")) return false;
+        const QJsonObject gdef = currentEffectDef_.value(QStringLiteral("globals")).toObject()
+                                     .value(paramName).toObject();
+        return gdef.value(QStringLiteral("type")).toString() == QStringLiteral("surface")
+            && !isExplicitSurfaceArg(paramName);
+    }
+
+    QString resolveSurfaceArgValue(const QJsonValue& arg) const {
+        if (arg.isNull() || arg.isUndefined()) return QString();
+        if (arg.isObject()) {
+            const QJsonObject a = arg.toObject();
+            const QString kind = a.value(QStringLiteral("kind")).toString();
+            const QString name = a.value(QStringLiteral("name")).toString();
+            if (kind == QStringLiteral("temp")) {
+                return textureMap_.value(nodeIdOf(a.value(QStringLiteral("index")).toInt()) + QStringLiteral("_out"));
+            }
+            if (kind == QStringLiteral("pipeline")
+                && (name == QStringLiteral("inputTex") || name == QStringLiteral("inputColor"))) {
+                return !currentInput_.isEmpty() ? currentInput_ : name;
+            }
+            if (kind == QStringLiteral("output") || kind == QStringLiteral("source")
+                || kind == QStringLiteral("vol") || kind == QStringLiteral("geo")
+                || kind == QStringLiteral("xyz") || kind == QStringLiteral("vel")
+                || kind == QStringLiteral("rgba")) {
+                return name == QStringLiteral("none") ? QString() : (QStringLiteral("global_") + name);
+            }
+            return QString();
+        }
+        if (arg.isString()) {
+            const QString s = arg.toString();
+            return s == QStringLiteral("none") ? QString() : resolveGlobalSurfaceRef(s);
+        }
+        return QString();
     }
 
     // The first node to size private state from a param keeps the legacy
@@ -575,12 +789,19 @@ private:
         currentInputRgba_.clear();
         lastInlineWriteTarget_ = QJsonValue(QJsonValue::Null);
         currentParticlePipelineId_.clear();
+        currentParticleHeightTex_.clear();
+        currentParticleDiffuseTex_.clear();
+        currentParticleFieldActive_ = 0;
+        currentParticleDiffuseActive_ = 0;
         pipelineUniforms_ = QJsonObject();
         chainScopeId_ = QStringLiteral("chain_%1").arg(planIndex);
         volumeSizeParam_ = QStringLiteral("volumeSize_") + chainScopeId_;
 
         const QJsonArray chain = plan.value(QStringLiteral("chain")).toArray();
-        globalTextureUsers_ = collectGlobalTextureUsers(chain);
+        globalTextureUsers_ = legacy1x_ ? collectGlobalTextureUsers(chain) : QHash<QString, QSet<QString>>();
+        chainCoopGroups_ = legacy1x_ ? QHash<QString, ChainCoopGroup>()
+                                     : collectChainCooperatingGroups(chain, chainScopeId_);
+        seenPrivateGlobals_.clear();
         seenEffects_.clear();
         sizeParamOwners_.clear();
         for (int stepPos = 0; stepPos < chain.size(); ++stepPos) {
@@ -757,9 +978,17 @@ private:
                            const QString& effectName, const QString& nodeId, int temp, int stepPos, const QJsonObject& plan) {
         QMap<QString, QString> scopedParamMap;
 
-        // GAP-059: preserve legacy IDs for the first instance. Repeated private
-        // state gets a node suffix; cooperating effects retain the shared chain
-        // scope (reference expander.js's instanceScopeId/ownedTextures block).
+        // Per-step identity & state-scoping setup.
+        const QJsonValue idVal = stepArgs.value(QStringLiteral("_id"));
+        const bool hasValidId = idVal.isString() && !idVal.toString().isEmpty()
+            && !step.value(QStringLiteral("idDuplicate")).toBool(false);
+        currentStateKey_ = hasValidId ? elementStateKey(idVal.toString(), effectName) : QString();
+        currentEffectDef_ = effectDef;
+        currentStep_ = step;
+        currentStepArgs_ = stepArgs;
+        stepColorModeUniforms_.clear();
+        inlineBoundInputs_.clear();
+
         instanceScopeId_ = seenEffects_.contains(effectName)
                                 ? chainScopeId_ + QLatin1Char('_') + nodeId
                                 : chainScopeId_;
@@ -780,14 +1009,98 @@ private:
                 if (it.value().isString()) ownedTextures_.insert(it.value().toString());
             }
         }
+        if (!legacy1x_ && currentStateKey_.isEmpty()) {
+            for (const QString& owned : std::as_const(ownedTextures_)) {
+                if (!owned.startsWith(QStringLiteral("global_"))) continue;
+                if (findCooperatingGroupResource(effectDef, owned).has_value()) continue;
+                if (!seenPrivateGlobals_.contains(owned)) {
+                    seenPrivateGlobals_.insert(owned, nodeId);
+                }
+            }
+        }
 
-        // 1. Particle-pipeline scope detection (§4.4 step 1).
+        // Resolve input cursor from step.from before inline starter & emitter surface capture.
+        const QJsonValue fromVal = step.value(QStringLiteral("from"));
+        if (!fromVal.isNull() && !fromVal.isUndefined()) {
+            currentInput_ = textureMap_.value(nodeIdOf(fromVal.toInt()) + QStringLiteral("_out"));
+        }
+
+        // 2.x inline starter input binding: bind the upstream surface/volume/geometry to the
+        // first unset input of matching kind without overriding authored inputs.
+        if (!legacy1x_ && step.value(QStringLiteral("inlineStarter")).toBool(false)
+            && !fromVal.isNull() && !fromVal.isUndefined()) {
+            const QString prevNodeId = nodeIdOf(fromVal.toInt());
+            const QString upstream2d = textureMap_.contains(prevNodeId + QStringLiteral("_out"))
+                ? textureMap_.value(prevNodeId + QStringLiteral("_out")) : currentInput_;
+            const QString upstream3d = textureMap_.contains(prevNodeId + QStringLiteral("_out3d"))
+                ? textureMap_.value(prevNodeId + QStringLiteral("_out3d")) : currentInput3d_;
+            const QString upstreamGeo = textureMap_.contains(prevNodeId + QStringLiteral("_outGeo"))
+                ? textureMap_.value(prevNodeId + QStringLiteral("_outGeo")) : currentInputGeo_;
+            QSet<QString> authoredSet;
+            for (const QJsonValue& av : step.value(QStringLiteral("authoredInputs")).toArray()) {
+                if (av.isString()) authoredSet.insert(av.toString());
+            }
+            const QJsonObject globals = effectDef.value(QStringLiteral("globals")).toObject();
+            const QStringList gOrder = orderedGlobalKeys(registry_, effectName, globals);
+            bool bound2d = false;
+            bool bound3d = false;
+            bool boundGeo = false;
+            for (const QString& gn : gOrder) {
+                if (authoredSet.contains(gn)) continue;
+                const QString gtype = globals.value(gn).toObject().value(QStringLiteral("type")).toString();
+                if (gtype == QStringLiteral("surface") && !bound2d && !upstream2d.isEmpty()) {
+                    inlineBoundInputs_.insert(gn, upstream2d);
+                    bound2d = true;
+                } else if (gtype == QStringLiteral("volume") && !bound3d && !upstream3d.isEmpty()) {
+                    inlineBoundInputs_.insert(gn, upstream3d);
+                    bound3d = true;
+                } else if (gtype == QStringLiteral("geometry") && !boundGeo && !upstreamGeo.isEmpty()) {
+                    inlineBoundInputs_.insert(gn, upstreamGeo);
+                    boundGeo = true;
+                }
+            }
+        }
+
+        // 1. Particle-pipeline scope detection & emitter surface forwarding.
         const QJsonObject textures = effectDef.value(QStringLiteral("textures")).toObject();
-        if (textures.contains(QStringLiteral("global_xyz"))) {
-            currentParticlePipelineId_ = nodeId;
+        currentCreatesParticleTextures_ = textures.contains(QStringLiteral("global_xyz"));
+        if (currentCreatesParticleTextures_) {
+            currentParticlePipelineId_ = !currentStateKey_.isEmpty() ? currentStateKey_ : nodeId;
             currentInputXyz_.clear();
             currentInputVel_.clear();
             currentInputRgba_.clear();
+            currentParticleHeightTex_.clear();
+            currentParticleDiffuseTex_.clear();
+            currentParticleFieldActive_ = 0;
+            currentParticleDiffuseActive_ = 0;
+            pipelineUniforms_.remove(QStringLiteral("fieldActive"));
+            pipelineUniforms_.remove(QStringLiteral("diffuseActive"));
+
+            auto resolveEmitterSurface = [&](const QString& paramName) -> QString {
+                if (inlineBoundInputs_.contains(paramName)) return inlineBoundInputs_.value(paramName);
+                if (stepArgs.contains(paramName)) return resolveSurfaceArgValue(stepArgs.value(paramName));
+                return QString();
+            };
+            const QString hTex = resolveEmitterSurface(QStringLiteral("heightTex"));
+            if (!hTex.isEmpty()) {
+                currentParticleHeightTex_ = hTex;
+                currentParticleFieldActive_ = 1;
+            }
+            const QString dTex = resolveEmitterSurface(QStringLiteral("diffuseTex"));
+            if (!dTex.isEmpty()) {
+                currentParticleDiffuseTex_ = dTex;
+                currentParticleDiffuseActive_ = 1;
+            }
+        }
+
+        // Own volumeSize scope for _id:-keyed 3D producers.
+        const bool declaresVolumeSize = effectDef.value(QStringLiteral("globals")).toObject()
+                                            .contains(QStringLiteral("volumeSize"));
+        const bool inheritsUpstreamVolumeSize = declaresVolumeSize && !currentInput3d_.isEmpty()
+            && !step.value(QStringLiteral("inlineStarter")).toBool(false)
+            && pipelineUniforms_.contains(QStringLiteral("volumeSize"));
+        if (declaresVolumeSize && !inheritsUpstreamVolumeSize && !currentStateKey_.isEmpty()) {
+            volumeSizeParam_ = QStringLiteral("volumeSize_") + currentStateKey_;
         }
 
         // 2. Compile-time defines (§4.5) — see file header for the
@@ -824,12 +1137,6 @@ private:
         // 4. Texture-spec collection, 2D then 3D (§6).
         collectTextures2d(effectDef, nodeId, scopedParamMap);
         collectTextures3d(effectDef, nodeId);
-
-        // 5. Resolve input cursor from step.from.
-        const QJsonValue fromVal = step.value(QStringLiteral("from"));
-        if (!fromVal.isNull() && !fromVal.isUndefined()) {
-            currentInput_ = textureMap_.value(nodeIdOf(fromVal.toInt()) + QStringLiteral("_out"));
-        }
 
         // 6. Globals -> pipelineUniforms defaults + colorMode (§4.7).
         applyGlobalDefaults(effectDef, stepArgs, effectName);
@@ -894,7 +1201,7 @@ private:
             if (texName.startsWith(QStringLiteral("global_"))) {
                 virtualTexId = scopeChainTex(texName);
             } else {
-                virtualTexId = nodeId + QLatin1Char('_') + texName;
+                virtualTexId = localTexPrefix(nodeId) + QLatin1Char('_') + texName;
             }
 
             const bool hasParamRef = dim::referencesParam(spec.value(QStringLiteral("width")))
@@ -904,7 +1211,12 @@ private:
                                             || (!currentParticlePipelineId_.isEmpty() && !texName.startsWith(QStringLiteral("global_")))
                                             || hasParamRef;
             if (shouldScopeParams) {
-                const QString scopeSuffix = shouldScopeAsParticle ? currentParticlePipelineId_ : chainScopeId_;
+                // Node-local textures are always this node's private state;
+                // global_ textures only when this effect solely owns them here.
+                const bool isPrivateTex = !texName.startsWith(QStringLiteral("global_")) || isPrivateGlobal(texName);
+                const QString scopeSuffix = shouldScopeAsParticle
+                    ? currentParticlePipelineId_
+                    : ((isPrivateTex && !currentStateKey_.isEmpty()) ? currentStateKey_ : chainScopeId_);
                 // A non-global, non-particle-scoped texture (shouldScopeAsParticle false) that
                 // still references `stateSize` (e.g. heightGrid's pass-through/agent programs)
                 // must scope THAT param to the particle pipeline id, not this texture's own
@@ -912,21 +1224,22 @@ private:
                 const QString stateSizeScope = (!currentParticlePipelineId_.isEmpty() && !texName.startsWith(QStringLiteral("global_")))
                                                     ? currentParticlePipelineId_
                                                     : QString();
-                // Node-local textures are always this node's private state;
-                // global_ textures only when this effect solely owns them here.
-                const bool isPrivateTex = !texName.startsWith(QStringLiteral("global_")) || isPrivateGlobal(texName);
                 resolvedSpec.insert(QStringLiteral("width"),
                                     dim::scope(spec.value(QStringLiteral("width")), scopeSuffix, scopedParamMap,
                                                stateSizeScope, volumeSizeParam_,
                                                [this, shouldScopeAsParticle, isPrivateTex](const QString& scopedParam, bool inherit) {
-                                                   if (shouldScopeAsParticle || inherit) return scopedParam;
+                                                   if (shouldScopeAsParticle || inherit || (isPrivateTex && !currentStateKey_.isEmpty())) {
+                                                       return scopedParam;
+                                                   }
                                                    return claimSizeParam(scopedParam, isPrivateTex);
                                                }));
                 resolvedSpec.insert(QStringLiteral("height"),
                                     dim::scope(spec.value(QStringLiteral("height")), scopeSuffix, scopedParamMap,
                                                stateSizeScope, volumeSizeParam_,
                                                [this, shouldScopeAsParticle, isPrivateTex](const QString& scopedParam, bool inherit) {
-                                                   if (shouldScopeAsParticle || inherit) return scopedParam;
+                                                   if (shouldScopeAsParticle || inherit || (isPrivateTex && !currentStateKey_.isEmpty())) {
+                                                       return scopedParam;
+                                                   }
                                                    return claimSizeParam(scopedParam, isPrivateTex);
                                                }));
             }
@@ -939,7 +1252,7 @@ private:
         for (auto it = textures3d.constBegin(); it != textures3d.constEnd(); ++it) {
             const QString texName = it.key();
             const QString virtualTexId = texName.startsWith(QStringLiteral("global_")) ? scopeChainTex(texName)
-                                                                                        : (nodeId + QLatin1Char('_') + texName);
+                                                                                        : (localTexPrefix(nodeId) + QLatin1Char('_') + texName);
             QJsonObject spec = it.value().toObject();
             spec.insert(QStringLiteral("is3D"), true);
             textureSpecs_.insert(virtualTexId, spec);
@@ -964,9 +1277,25 @@ private:
             if (def.value(QStringLiteral("type")).toString() == QStringLiteral("surface")) {
                 const QJsonValue cmu = def.value(QStringLiteral("colorModeUniform"));
                 if (cmu.isString()) {
-                    if (!stepArgs.contains(globalName)) {
+                    const QString cmuName = cmu.toString();
+                    if (inlineBoundInputs_.contains(globalName)) {
+                        stepColorModeUniforms_.insert(cmuName, 1);
+                        if (!isParticleForwardedFlag(globalName, cmuName)) {
+                            pipelineUniforms_.insert(cmuName, 1);
+                        }
+                    } else if (shouldInheritParticleSurface(globalName)) {
+                        if (globalName == QStringLiteral("heightTex") && cmuName == QStringLiteral("fieldActive")) {
+                            stepColorModeUniforms_.insert(QStringLiteral("fieldActive"), currentParticleFieldActive_);
+                        } else if (globalName == QStringLiteral("diffuseTex") && cmuName == QStringLiteral("diffuseActive")) {
+                            stepColorModeUniforms_.insert(QStringLiteral("diffuseActive"), currentParticleDiffuseActive_);
+                        }
+                    } else if (!stepArgs.contains(globalName)) {
                         const bool isNone = defaultVal.isString() && defaultVal.toString() == QStringLiteral("none");
-                        pipelineUniforms_.insert(cmu.toString(), isNone ? 0 : 1);
+                        const int activeVal = isNone ? 0 : 1;
+                        stepColorModeUniforms_.insert(cmuName, activeVal);
+                        if (!isParticleForwardedFlag(globalName, cmuName)) {
+                            pipelineUniforms_.insert(cmuName, activeVal);
+                        }
                     }
                 }
             }
@@ -976,15 +1305,30 @@ private:
     // reference/03 §4.8 first pass.
     void argsFirstPass(const QJsonObject& effectDef, const QJsonObject& stepArgs, QSet<QString>& colorModeControlled) {
         const QJsonObject globals = effectDef.value(QStringLiteral("globals")).toObject();
+        for (auto it = inlineBoundInputs_.constBegin(); it != inlineBoundInputs_.constEnd(); ++it) {
+            const QJsonValue cmu = globals.value(it.key()).toObject().value(QStringLiteral("colorModeUniform"));
+            if (cmu.isString()) colorModeControlled.insert(cmu.toString());
+        }
         for (auto it = stepArgs.constBegin(); it != stepArgs.constEnd(); ++it) {
+            if (inlineBoundInputs_.contains(it.key())) continue;
+            if (shouldInheritParticleSurface(it.key())) {
+                const QJsonValue cmu = globals.value(it.key()).toObject().value(QStringLiteral("colorModeUniform"));
+                if (cmu.isString()) colorModeControlled.insert(cmu.toString());
+                continue;
+            }
             const QJsonValue arg = it.value();
             if (!isTextureArg(arg)) continue;
             const QJsonObject globalDef = globals.value(it.key()).toObject();
             const QJsonValue cmu = globalDef.value(QStringLiteral("colorModeUniform"));
             if (cmu.isString()) {
+                const QString cmuName = cmu.toString();
                 const bool isNone = arg.toObject().value(QStringLiteral("name")).toString() == QStringLiteral("none");
-                pipelineUniforms_.insert(cmu.toString(), isNone ? 0 : 1);
-                colorModeControlled.insert(cmu.toString());
+                const int activeVal = isNone ? 0 : 1;
+                stepColorModeUniforms_.insert(cmuName, activeVal);
+                if (!isParticleForwardedFlag(it.key(), cmuName)) {
+                    pipelineUniforms_.insert(cmuName, activeVal);
+                }
+                colorModeControlled.insert(cmuName);
             }
         }
     }
@@ -1196,6 +1540,9 @@ private:
             }
 
             pass.uniforms = pipelineUniforms_;
+            for (auto scIt = stepColorModeUniforms_.constBegin(); scIt != stepColorModeUniforms_.constEnd(); ++scIt) {
+                pass.uniforms.insert(scIt.key(), scIt.value());
+            }
 
             // step 5: defaults fill
             for (const QString& gk : orderedGlobals) {
@@ -1413,6 +1760,14 @@ private:
                     media.insert(QStringLiteral("effect"), step.value(QStringLiteral("op")));
                     mediaSteps_.append(media);
                 }
+            } else if (inlineBoundInputs_.contains(texRef)) {
+                resolved = inlineBoundInputs_.value(texRef);
+            } else if (shouldInheritParticleSurface(texRef)
+                       && ((texRef == QStringLiteral("heightTex") && !currentParticleHeightTex_.isEmpty())
+                           || (texRef == QStringLiteral("diffuseTex") && !currentParticleDiffuseTex_.isEmpty()))) {
+                resolved = (texRef == QStringLiteral("heightTex"))
+                    ? currentParticleHeightTex_
+                    : currentParticleDiffuseTex_;
             } else if (stepArgs.contains(texRef)) {
                 const QJsonValue arg = stepArgs.value(texRef);
                 if (arg.isNull() || arg.isUndefined()) {
@@ -1465,7 +1820,7 @@ private:
             } else if (texRef == QStringLiteral("outputTex")) {
                 resolved = nodeId + QStringLiteral("_out");
             } else {
-                resolved = nodeId + QLatin1Char('_') + texRef;
+                resolved = localTexPrefix(nodeId) + QLatin1Char('_') + texRef;
             }
 
             pass.inputs.append({uniformName, resolved});
@@ -1546,7 +1901,7 @@ private:
             } else if (texRef.startsWith(QStringLiteral("feedback_"))) {
                 virtualTex = texRef;
             } else {
-                virtualTex = nodeId + QLatin1Char('_') + texRef;
+                virtualTex = localTexPrefix(nodeId) + QLatin1Char('_') + texRef;
             }
 
             pass.outputs.append({attachment, virtualTex});
@@ -1652,7 +2007,9 @@ QJsonObject Expander::expandPaletteVectors(int index) {
 } // namespace
 
 ExpandResult expand(const QJsonObject& validated, EffectRegistry& registry) {
-    Expander expander(registry);
+    const QJsonValue shadersVal = validated.value(QStringLiteral("shaders"));
+    const bool legacy1x = shadersVal.isString() && shadersVal.toString().startsWith(QStringLiteral("1"));
+    Expander expander(registry, legacy1x);
     const QJsonArray plans = validated.value(QStringLiteral("plans")).toArray();
     const QJsonValue render = validated.value(QStringLiteral("render"));
     return expander.run(plans, render);

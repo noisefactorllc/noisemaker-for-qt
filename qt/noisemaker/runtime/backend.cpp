@@ -710,10 +710,10 @@ bool isExternalTextureId(const QString& texId) {
     return pattern.match(texId).hasMatch();
 }
 
-// reference pipeline.js setUniform: `_node_N` / `_chain_N` names target one
-// chain or particle pipeline and never fan out.
+// reference pipeline.js setUniform: `_node_N` / `_chain_N` / `_id_<ident>` names target one
+// chain, particle pipeline, or identity-scoped element and never fan out.
 bool isScopedUniformName(const QString& name) {
-    static const QRegularExpression pattern(QStringLiteral("_(node|chain)_\\d+$"));
+    static const QRegularExpression pattern(QStringLiteral("_(?:(?:node|chain)_\\d+|id_[A-Za-z][A-Za-z0-9_]*(?:@[A-Za-z0-9_./]+)?)$"));
     return pattern.match(name).hasMatch();
 }
 
@@ -1175,7 +1175,8 @@ void Backend::setUniform(Graph& graph, const QString& name, const QJsonValue& in
     QJsonValue value = input;
     // Desktop maxStateSize (reference webgl2.js capabilities: 2048 unless mobile).
     constexpr double kMaxStateSize = 2048.0;
-    if ((name == QStringLiteral("stateSize") || name.startsWith(QStringLiteral("stateSize_node_")))
+    if ((name == QStringLiteral("stateSize") || name.startsWith(QStringLiteral("stateSize_node_"))
+         || name.startsWith(QStringLiteral("stateSize_id_")))
         && value.isDouble() && value.toDouble() > kMaxStateSize) {
         qWarning().noquote() << QStringLiteral("nm::Backend: capping %1 from %2 to %3")
                                     .arg(name).arg(value.toDouble()).arg(kMaxStateSize);
@@ -1200,6 +1201,7 @@ void Backend::setUniform(Graph& graph, const QString& name, const QJsonValue& in
     const bool scoped = isScopedUniformName(name);
     const QString nodePrefix = name + QStringLiteral("_node_");
     const QString chainPrefix = name + QStringLiteral("_chain_");
+    const QString idPrefix = name + QStringLiteral("_id_");
     for (Pass& pass : graph.passes) {
         if (pass.uniforms.contains(name) && !isAutomationValue(pass.uniforms.value(name))) {
             pass.uniforms.insert(name, value);
@@ -1213,7 +1215,7 @@ void Backend::setUniform(Graph& graph, const QString& name, const QJsonValue& in
         if (scoped) continue;
         const QStringList keys = pass.uniforms.keys();
         for (const QString& key : keys) {
-            if (!key.startsWith(nodePrefix) && !key.startsWith(chainPrefix)) continue;
+            if (!key.startsWith(nodePrefix) && !key.startsWith(chainPrefix) && !key.startsWith(idPrefix)) continue;
             if (isAutomationValue(pass.uniforms.value(key))) continue;
             pass.uniforms.insert(key, value);
             m_globalUniforms.insert(key, value);

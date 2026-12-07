@@ -1,4 +1,5 @@
 #include "parameters.h"
+#include "../compiler/discrete_int.h"
 
 #include "../compiler/enums.h"
 
@@ -185,7 +186,13 @@ QJsonValue convertParameterForUniform(const QJsonValue& value, const QJsonObject
     }
     if (type == QStringLiteral("int")) {
         if (value.isBool()) return value.toBool() ? 1 : 0;
-        if (value.isDouble()) return std::floor(value.toDouble() + 0.5); // Math.round
+        if (value.isDouble()) {
+            const double d = value.toDouble();
+            if (!std::isfinite(d)) return QJsonValue(QJsonValue::Null);
+            double rounded = nm::discrete::jsMathRound(d);
+            if (rounded == 0.0) rounded = 0.0;
+            return rounded;
+        }
         return jsParseInt(value);
     }
     if (type == QStringLiteral("float")) {

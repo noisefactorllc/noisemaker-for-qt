@@ -28,7 +28,8 @@ struct MrtEntry {
 bool isVolumeSizeUniform(const QString& name) {
     return name == QStringLiteral("volumeSize")
         || name.startsWith(QStringLiteral("volumeSize_chain_"))
-        || name.startsWith(QStringLiteral("volumeSize_node_"));
+        || name.startsWith(QStringLiteral("volumeSize_node_"))
+        || name.startsWith(QStringLiteral("volumeSize_id_"));
 }
 
 double clampVolumeSize(double value, int maxTextureSize) {

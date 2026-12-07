@@ -216,3 +216,8 @@ add_executable(test_async_overlay test_async_overlay.cpp)
 target_link_libraries(test_async_overlay PRIVATE noisemaker-qt Qt6::Core Qt6::Gui Qt6::OpenGL)
 add_test(NAME test_async_overlay COMMAND test_async_overlay)
 set_tests_properties(test_async_overlay PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/..)
+
+add_executable(test_contracts_2x test_contracts_2x.cpp)
+target_link_libraries(test_contracts_2x PRIVATE noisemaker-qt Qt6::Core Qt6::Gui Qt6::OpenGL)
+add_test(NAME test_contracts_2x COMMAND test_contracts_2x)
+set_tests_properties(test_contracts_2x PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/..)

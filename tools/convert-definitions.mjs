@@ -234,11 +234,45 @@ function convertEffect (instance, namespace, name, existing) {
   if (instance.hidden) def.hidden = true
   if (instance.deprecatedBy) def.deprecatedBy = instance.deprecatedBy
   if (instance.paramAliases) def.paramAliases = instance.paramAliases
+  if (instance.cooperatingGroups) def.cooperatingGroups = instance.cooperatingGroups
+  if (instance.tiling !== undefined) def.tiling = instance.tiling
+  if (instance.tilingReason !== undefined) def.tilingReason = instance.tilingReason
+  if (instance.samplingRadius !== undefined) def.samplingRadius = instance.samplingRadius
+  if (instance.loopLevel !== undefined) def.loopLevel = instance.loopLevel
+  if (instance.feature !== undefined) def.feature = instance.feature
+  if (instance.format !== undefined) def.format = instance.format
+  if (instance.version !== undefined) def.version = instance.version
 
   return def
 }
 
+function normalizePortablePasses (passes) {
+  if (Array.isArray(passes)) return passes
+  if (passes && typeof passes === 'object') {
+    return Object.entries(passes).map(([name, pass]) => ({
+      ...(pass && typeof pass === 'object' ? pass : {}),
+      name: (pass && typeof pass === 'object' && pass.name) ? pass.name : name,
+    }))
+  }
+  return []
+}
+
 async function loadInstance (defPath) {
+  if (defPath.endsWith('.json')) {
+    const raw = JSON.parse(readFileSync(defPath, 'utf8'))
+    if (raw.format !== undefined || raw.version !== undefined) {
+      if (raw.format !== 'noisemaker-portable-effect') {
+        throw new Error(`Unsupported portable format '${raw.format}' in ${defPath}`)
+      }
+      if (!Number.isInteger(raw.version) || (raw.version !== 1 && raw.version !== 2)) {
+        throw new Error(`Unsupported portable version '${raw.version}' in ${defPath}`)
+      }
+    }
+    return {
+      ...raw,
+      passes: normalizePortablePasses(raw.passes),
+    }
+  }
   const mod = await import(pathToFileURL(defPath).href)
   const d = mod.default
   return (typeof d === 'function') ? new d() : d
@@ -251,7 +285,9 @@ function* enumerateEffects (filter) {
     for (const entry of readdirSync(nsDir).sort()) {
       const effectDir = join(nsDir, entry)
       if (!statSync(effectDir).isDirectory()) continue
-      const defPath = join(effectDir, 'definition.js')
+      const jsonPath = join(effectDir, 'definition.json')
+      const jsPath = join(effectDir, 'definition.js')
+      const defPath = existsSync(jsonPath) ? jsonPath : jsPath
       if (!existsSync(defPath)) continue
       if (filter && `${namespace}/${entry}` !== filter) continue
       yield { namespace, name: entry, defPath }
