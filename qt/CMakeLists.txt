@@ -13,7 +13,7 @@ cmake_minimum_required(VERSION 3.21)
 # The version is the port's release series; export-kit/kit.config.json
 # "series" states the same series for the export kit releases
 # (kit-qt-v<series>.<n>), checked below.
-project(noisemaker-qt VERSION 0.1 LANGUAGES CXX)
+project(noisemaker-qt VERSION 2.0 LANGUAGES CXX)
 
 option(NM_QT_BUILD_TOOLS "Build the nm-render CLI" ${PROJECT_IS_TOP_LEVEL})
 option(NM_QT_BUILD_TESTS "Build the unit tests and register them with ctest" ${PROJECT_IS_TOP_LEVEL})
