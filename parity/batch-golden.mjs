@@ -757,20 +757,34 @@ async function main () {
           }
           // Headed Chromium can leave MIDI or microphone permission prompts
           // pending. Deny live device prompts; recorded fixtures inject state
-          // directly via applySignalPlan.
-          const signalPermission = programName === 'roll' ? 'midi'
-            : (programName === 'scope' || programName === 'spectrum') ? 'microphone' : null
-          if (signalPermission) {
+          // directly via applySignalPlan. A DSL that calls midi() or audio()
+          // also auto-enables the matching live device (the demo's
+          // needsMidi/needsAudio check before every compile), and an
+          // unanswered prompt would hang the DSL load before the pipeline
+          // swap ever settles (GAP-064: letNonFinite never reached its
+          // compile in the headed sweep browser, so the pipeline-swap wait
+          // expired). Deny by DSL reference, so any batch fixture that
+          // touches a live device fails fast like roll.
+          const signalPermissions = []
+          if (programName === 'roll') signalPermissions.push('midi')
+          if (programName === 'scope' || programName === 'spectrum') signalPermissions.push('microphone')
+          if (/\bmidi\s*\(/.test(dsl)) signalPermissions.push('midi')
+          if (/\baudio\s*\(/.test(dsl)) signalPermissions.push('microphone')
+          if (signalPermissions.length > 0) {
             await page.context().grantPermissions([])
-            const state = await page.evaluate(async name =>
-              (await navigator.permissions.query({ name })).state, signalPermission)
-            if (state !== 'denied') throw new Error(`${programName} ${signalPermission} permission is ${state}, expected denied`)
+            for (const name of new Set(signalPermissions)) {
+              const state = await page.evaluate(async name =>
+                (await navigator.permissions.query({ name })).state, name)
+              if (state !== 'denied') {
+                throw new Error(`${programName} ${name} permission is ${state}, expected denied`)
+              }
+            }
           }
           let pngBuffer
           try {
             pngBuffer = await mintOne(page, globals, opts, dsl, graph, programName, meshes, signals)
           } finally {
-            if (signalPermission) await page.context().clearPermissions()
+            if (signalPermissions.length > 0) await page.context().clearPermissions()
           }
           const pngPath = join(opts.outDir, `${programName}.golden.png`)
           writeFileSync(pngPath, pngBuffer)

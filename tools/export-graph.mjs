@@ -234,6 +234,18 @@ function definesForPass (pass, programs) {
   return out
 }
 
+// Non-finite numbers cannot survive JSON.stringify (they collapse to null
+// and would erase the NaN-argument vs varRef-null distinction the rendered
+// pipeline needs — see normalizePass's uniforms note). Serialize each one
+// as its JS string form instead.
+function mapUniforms (uniforms) {
+  const out = {}
+  for (const [key, value] of Object.entries(uniforms)) {
+    out[key] = (typeof value === 'number' && !Number.isFinite(value)) ? String(value) : value
+  }
+  return out
+}
+
 function normalizePass (pass, programs, defineMap) {
   const isBlit = pass.type === 'blit' || pass.program === 'blit' ||
     (pass.effectFunc === 'blit')
@@ -247,7 +259,16 @@ function normalizePass (pass, programs, defineMap) {
     defines: isBlit ? {} : definesForPass(pass, programs),
     inputs: pass.inputs || {},
     outputs: pass.outputs || {},
-    uniforms: { ...(pass.uniforms || {}) },
+    // A non-finite numeric uniform (a NaN/±Infinity DSL argument, e.g.
+    // letNonFinite's `noise(scaleX: 0 / 0)`) serializes as its JS string
+    // form instead of collapsing to null with the rest of JSON.stringify:
+    // the reference demo host coerces a NaN numeric argument to its
+    // declared default before rendering (program-state.js
+    // setValue/_validateValue), while a varRef argument compiles to a TRUE
+    // null and binds nothing (GL initial 0). A null uniform here therefore
+    // means "skip", and the string form means "bind the declared default"
+    // (GAP-064, mirrored by the port's runtime/backend.cpp bindUniforms).
+    uniforms: mapUniforms(pass.uniforms || {}),
     uniformSpecs: pass.uniformSpecs || {}
   }
 

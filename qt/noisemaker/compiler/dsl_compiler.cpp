@@ -169,6 +169,41 @@ QString deriveProgName(const ExpandedPass& pass) {
     return s;
 }
 
+// JSON cannot carry a non-finite number: both JSON.stringify (reference
+// export-graph.mjs) and QJsonDocument collapse one to null, which erases a
+// distinction the rendered pipeline needs. The reference demo host coerces
+// a NaN numeric argument to its declared default before rendering
+// (program-state.js setValue/_validateValue), while a varRef argument
+// compiles to a TRUE null and binds nothing (GL initial 0). normalizePass
+// therefore serializes a non-finite numeric uniform as its JS string form
+// ("NaN", "Infinity", "-Infinity") and keeps the varRef's true null
+// (GAP-064: letNonFinite noise(scaleX: 0/0) rendered default 75 on the
+// reference while `speed: tiny` rendered the GL 0).
+QString jsNonFiniteMarker(double v) {
+    if (std::isnan(v)) return QStringLiteral("NaN");
+    return v > 0.0 ? QStringLiteral("Infinity") : QStringLiteral("-Infinity");
+}
+
+bool jsNonFiniteMarkerString(const QString& s) {
+    return s == QStringLiteral("NaN") || s == QStringLiteral("Infinity")
+        || s == QStringLiteral("-Infinity");
+}
+
+QJsonValue jsUniformJsonValue(const QJsonValue& v) {
+    if (v.isDouble() && !std::isfinite(v.toDouble())) {
+        return QJsonValue(jsNonFiniteMarker(v.toDouble()));
+    }
+    return v;
+}
+
+QJsonObject jsUniformsObject(const QJsonObject& uniforms) {
+    QJsonObject out;
+    for (auto it = uniforms.begin(); it != uniforms.end(); ++it) {
+        out.insert(it.key(), jsUniformJsonValue(it.value()));
+    }
+    return out;
+}
+
 QJsonObject normalizePass(const ExpandedPass& pass, const QJsonObject& defineMap) {
     const bool isBlit = pass.isBlit;
     QJsonObject out;
@@ -188,7 +223,7 @@ QJsonObject normalizePass(const ExpandedPass& pass, const QJsonObject& defineMap
     QJsonObject outputs;
     for (const auto& kv : pass.outputs) outputs.insert(kv.first, kv.second);
     out.insert(QStringLiteral("outputs"), outputs);
-    out.insert(QStringLiteral("uniforms"), pass.uniforms);
+    out.insert(QStringLiteral("uniforms"), jsUniformsObject(pass.uniforms));
     out.insert(QStringLiteral("uniformSpecs"), pass.hasUniformSpecs ? pass.uniformSpecs : QJsonObject());
 
     // Promote compile-time-define globals from uniforms into defines, BY
@@ -225,6 +260,10 @@ QJsonObject normalizePass(const ExpandedPass& pass, const QJsonObject& defineMap
                 QJsonValue coerced;
                 if (v.isBool()) {
                     coerced = QJsonValue(v.toBool() ? 1 : 0);
+                } else if (v.isString() && jsNonFiniteMarkerString(v.toString())) {
+                    // Number('NaN') is NaN in the reference promotion, and
+                    // Math.trunc of it serializes back to JSON null.
+                    coerced = QJsonValue(QJsonValue::Null);
                 } else {
                     const double number = v.toDouble();
                     coerced = std::isfinite(number) ? QJsonValue(std::trunc(number)) : QJsonValue(QJsonValue::Null);

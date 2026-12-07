@@ -2044,6 +2044,52 @@ void Backend::bindUniforms(const CompiledProgram& program, const Pass& pass) {
         if (!program.uniformLocations.contains(it.key())) {
             continue;
         }
+        // A non-finite numeric DSL argument (e.g. `scaleX: 0 / 0`) reaches
+        // the reference pipeline as a NaN uniform value, and the reference
+        // demo host coerces it to the parameter's declared default before
+        // rendering (program-state.js setValue/_validateValue: `if
+        // (isNaN(value)) value = spec.default ?? 0`, then
+        // _applyToPipeline writes the coerced value into the pass), so the
+        // golden renders the default, not NaN. A varRef argument (e.g.
+        // `speed: tiny`) compiles to a TRUE null in the reference graph and
+        // the demo host leaves it untouched, so it binds nothing and keeps
+        // the GL initial 0 — those must stay skipped. The two cases are
+        // distinct JSON: export-graph.mjs normalizePass serializes the
+        // non-finite number as its JS string form ("NaN", "Infinity",
+        // "-Infinity") and keeps the varRef's true null (GAP-064:
+        // letNonFinite noise(scaleX: 0/0) rendered default 75 on the
+        // reference while `speed: tiny` rendered the GL 0 here). Bind the
+        // declared default for scalar (float/int) parameters the same way.
+        // Types the demo host coerces differently (boolean -> true,
+        // color/vec -> default) have no corpus evidence; they keep the
+        // previous skip.
+        const bool nonFiniteNumber = it.value().isDouble() && !std::isfinite(it.value().toDouble());
+        const QString uniformValueString = it.value().isString() ? it.value().toString() : QString();
+        const bool nonFiniteMarker = uniformValueString == QStringLiteral("NaN")
+            || uniformValueString == QStringLiteral("Infinity")
+            || uniformValueString == QStringLiteral("-Infinity");
+        if (nonFiniteNumber || nonFiniteMarker) {
+            const QJsonObject definition = effectDefinition(pass.effectNamespace, pass.func);
+            const QJsonObject paramGlobals = definition.value(QStringLiteral("globals")).toObject();
+            for (auto g = paramGlobals.begin(); g != paramGlobals.end(); ++g) {
+                const QJsonObject spec = g.value().toObject();
+                const QString specUniform = spec.value(QStringLiteral("uniform")).toString();
+                const QString uniformName = specUniform.isEmpty() ? g.key() : specUniform;
+                if (uniformName != it.key()) {
+                    continue;
+                }
+                const QString type = spec.value(QStringLiteral("type")).toString();
+                if (type != QStringLiteral("float") && type != QStringLiteral("int")) {
+                    break;
+                }
+                const QJsonValue declaredDefault = spec.value(QStringLiteral("default"));
+                const double fallback = declaredDefault.isDouble() ? declaredDefault.toDouble() : 0.0;
+                setUniformValue(program.uniformLocations.value(it.key()),
+                                program.uniformTypes.value(it.key()), QJsonValue(fallback));
+                break;
+            }
+            continue;
+        }
         if (it.value().isNull() || it.value().isUndefined()) {
             continue;
         }
