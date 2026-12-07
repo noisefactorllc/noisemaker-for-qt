@@ -922,7 +922,7 @@ const Backend::MeshTexture* Backend::findMeshTexture(const QString& texId) {
     // mesh0..mesh7 textures always exist in the reference (createSurfaces);
     // here they are created, zero-filled, on first use.
     if (!texId.startsWith(QStringLiteral("global_"))) return nullptr;
-    static const QRegularExpression chainScope(QStringLiteral("_chain_\\d+$"));
+    static const QRegularExpression chainScope(QStringLiteral("(?:_chain_\\d+|_id_.+)$"));
     static const QRegularExpression defaultMeshTexture(
         QStringLiteral("^global_(mesh[0-7])_(positions|normals|uvs)$"));
     QString unscoped = texId;

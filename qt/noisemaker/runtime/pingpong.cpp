@@ -130,7 +130,8 @@ bool isStateSurface(const QString& name) {
     if (name.contains(QStringLiteral("state")) || name.contains(QStringLiteral("State"))) {
         return true;
     }
-    static const QRegularExpression stateNodeRe(QStringLiteral("^(xyz|vel|rgba|points_trail)_node_\\d+$"));
+    static const QRegularExpression stateNodeRe(
+        QStringLiteral("^(xyz|vel|rgba|points_trail)_(?:node_\\d+|id_[^@]+@[^@]+)$"));
     return stateNodeRe.match(name).hasMatch();
 }
 

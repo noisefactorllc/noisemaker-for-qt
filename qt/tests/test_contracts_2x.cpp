@@ -11,6 +11,7 @@
 #include "runtime/backend.h"
 #include "runtime/device_limits.h"
 #include "runtime/parameters.h"
+#include "runtime/pingpong.h"
 #include "runtime/shader_assembly.h"
 
 #include <QJsonArray>
@@ -589,6 +590,12 @@ void testKeyedExternalTextures(nm::EffectRegistry& reg) {
           "Backend::externalTextureIds returns keyed imageTex");
     check(extIds.contains(QStringLiteral("id_title@filter.text_textTex")),
           "Backend::externalTextureIds returns keyed textTex");
+    check(nm::isStateSurface(QStringLiteral("xyz_id_a@render.pointsEmit")),
+          "isStateSurface matches _id_-scoped particle xyz surface");
+    check(nm::isStateSurface(QStringLiteral("points_trail_id_a@render.pointsEmit")),
+          "isStateSurface matches _id_-scoped particle points_trail surface");
+    check(!nm::isStateSurface(QStringLiteral("o0_id_a@render.pointsEmit")),
+          "isStateSurface does not match non-particle _id_ surface");
 }
 
 } // namespace
