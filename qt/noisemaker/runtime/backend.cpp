@@ -4,6 +4,7 @@
 #include "device_limits.h"
 #include "obj_parser.h"
 #include "parameters.h"
+#include "../compiler/discrete_int.h"
 #include "../compiler/effect_registry.h"
 #include "pingpong.h"
 #include "shader_assembly.h"
@@ -1898,7 +1899,13 @@ void Backend::setUniformValue(int location, unsigned int glType, const QJsonValu
     }
     case GL_INT:
     case GL_BOOL: {
-        const int iv = value.isBool() ? (value.toBool() ? 1 : 0) : static_cast<int>(value.toDouble());
+        int iv = 0;
+        if (value.isBool()) {
+            iv = value.toBool() ? 1 : 0;
+        } else if (value.isDouble()) {
+            const double rounded = nm::discrete::jsMathRound(value.toDouble());
+            if (std::isfinite(rounded)) iv = static_cast<int>(rounded);
+        }
         m_gl->glUniform1i(location, iv);
         break;
     }
