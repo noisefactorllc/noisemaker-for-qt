@@ -311,6 +311,7 @@ public:
 private:
     EffectRegistry& registry_;
     bool legacy1x_ = false;
+    bool inheritsUpstreamStateSize_ = false;
     QVector<ExpandedPass> passes_;
     QJsonArray errors_;
     QJsonObject programs_;
@@ -1102,6 +1103,8 @@ private:
         if (declaresVolumeSize && !inheritsUpstreamVolumeSize && !currentStateKey_.isEmpty()) {
             volumeSizeParam_ = QStringLiteral("volumeSize_") + currentStateKey_;
         }
+        inheritsUpstreamStateSize_ = !legacy1x_ && !currentParticlePipelineId_.isEmpty()
+            && !currentCreatesParticleTextures_ && pipelineUniforms_.contains(QStringLiteral("stateSize"));
 
         // 2. Compile-time defines (§4.5) — see file header for the
         // verified GLOBAL-name sort (not define-name).
@@ -1221,9 +1224,13 @@ private:
                 // still references `stateSize` (e.g. heightGrid's pass-through/agent programs)
                 // must scope THAT param to the particle pipeline id, not this texture's own
                 // chain scope — reference expander.js's inline `dimensionScope` ternary.
-                const QString stateSizeScope = (!currentParticlePipelineId_.isEmpty() && !texName.startsWith(QStringLiteral("global_")))
+                const bool inheritsEmitterState = !currentParticlePipelineId_.isEmpty()
+                    && !currentCreatesParticleTextures_
+                    && (legacy1x_ ? !texName.startsWith(QStringLiteral("global_")) : true);
+                const QString stateSizeScope = inheritsEmitterState
                                                     ? currentParticlePipelineId_
                                                     : QString();
+                const bool recordStateSizeParam = legacy1x_ || !inheritsEmitterState;
                 resolvedSpec.insert(QStringLiteral("width"),
                                     dim::scope(spec.value(QStringLiteral("width")), scopeSuffix, scopedParamMap,
                                                stateSizeScope, volumeSizeParam_,
@@ -1232,7 +1239,8 @@ private:
                                                        return scopedParam;
                                                    }
                                                    return claimSizeParam(scopedParam, isPrivateTex);
-                                               }));
+                                               },
+                                               recordStateSizeParam));
                 resolvedSpec.insert(QStringLiteral("height"),
                                     dim::scope(spec.value(QStringLiteral("height")), scopeSuffix, scopedParamMap,
                                                stateSizeScope, volumeSizeParam_,
@@ -1241,7 +1249,8 @@ private:
                                                        return scopedParam;
                                                    }
                                                    return claimSizeParam(scopedParam, isPrivateTex);
-                                               }));
+                                               },
+                                               recordStateSizeParam));
             }
             textureSpecs_.insert(virtualTexId, resolvedSpec);
         }
@@ -1269,7 +1278,8 @@ private:
             const QJsonValue defaultVal = def.value(QStringLiteral("default"));
             if (uniformVal.isString() && !isMissing(defaultVal)) {
                 const QString uniformName = uniformVal.toString();
-                if (!pipelineUniforms_.contains(uniformName)) {
+                const bool resetOwnState = !legacy1x_ && uniformName == QStringLiteral("stateSize") && currentCreatesParticleTextures_;
+                if (resetOwnState || !pipelineUniforms_.contains(uniformName)) {
                     QJsonValue val = resolveMemberIfNeeded(std_(), def, defaultVal);
                     pipelineUniforms_.insert(uniformName, val);
                 }
@@ -1350,6 +1360,9 @@ private:
             if (colorModeControlled.contains(uniformName)) continue;
             if (uniformName == QStringLiteral("volumeSize") && !currentInput3d_.isEmpty()
                 && pipelineUniforms_.contains(QStringLiteral("volumeSize"))) {
+                continue;
+            }
+            if (uniformName == QStringLiteral("stateSize") && inheritsUpstreamStateSize_) {
                 continue;
             }
             pipelineUniforms_.insert(uniformName, resolveArgValue(arg));
@@ -1538,6 +1551,9 @@ private:
             if (!currentInput3d_.isEmpty() && pipelineUniforms_.contains(QStringLiteral("volumeSize"))) {
                 pass.inheritsVolumeSize = true;
             }
+            if (inheritsUpstreamStateSize_) {
+                pass.inheritsStateSize = true;
+            }
 
             pass.uniforms = pipelineUniforms_;
             for (auto scIt = stepColorModeUniforms_.constBegin(); scIt != stepColorModeUniforms_.constEnd(); ++scIt) {
@@ -1608,6 +1624,9 @@ private:
                 if (isControlled) continue;
                 if (uniformName == QStringLiteral("volumeSize") && !currentInput3d_.isEmpty()
                     && pipelineUniforms_.contains(QStringLiteral("volumeSize"))) {
+                    continue;
+                }
+                if (uniformName == QStringLiteral("stateSize") && inheritsUpstreamStateSize_) {
                     continue;
                 }
                 const QJsonValue resolved = resolveArgValue(arg);
@@ -2062,6 +2081,7 @@ QJsonObject toRawPassJson(const ExpandedPass& pass) {
         out.insert(QStringLiteral("nodeId"), pass.nodeId);
         out.insert(QStringLiteral("stepIndex"), pass.stepIndex);
         if (pass.inheritsVolumeSize) out.insert(QStringLiteral("inheritsVolumeSize"), true);
+        if (pass.inheritsStateSize) out.insert(QStringLiteral("inheritsStateSize"), true);
         if (pass.hasUniformSpecs) out.insert(QStringLiteral("uniformSpecs"), pass.uniformSpecs);
         if (!pass.scopedParams.isEmpty()) out.insert(QStringLiteral("scopedParams"), pass.scopedParams);
     }

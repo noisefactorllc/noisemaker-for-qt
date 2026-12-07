@@ -511,6 +511,61 @@ void testPortableAdmission() {
     check(threwBadVer, "registerEffectJson throws fail-closed on non-integer version");
 }
 
+void testEmitterStateSizePreservation(nm::EffectRegistry& reg) {
+    const QString src2 = QStringLiteral(
+        "search synth, points, render\n"
+        "solid().pointsEmit(stateSize: x64).attractor().pointsRender().pointsEmit().life().pointsBillboardRender().write(o0)\n"
+        "render(o0)\n");
+    const auto val2 = compileValidate(src2, reg);
+    const auto exp2 = nm::expand(val2, reg);
+    check(exp2.errors.isEmpty(), "2.x multi-emitter particle chain expands without errors");
+    QStringList emitNodes;
+    const nm::ExpandedPass* firstAttr = nullptr;
+    const nm::ExpandedPass* secondLife = nullptr;
+    const nm::ExpandedPass* secondBb = nullptr;
+    for (const auto& p : exp2.passes) {
+        if (p.effectFunc.toString() == QStringLiteral("pointsEmit")) {
+            if (!emitNodes.contains(p.nodeId.toString())) emitNodes.append(p.nodeId.toString());
+            check(!p.inheritsStateSize, "emitter does not set inheritsStateSize");
+        }
+        if (p.effectFunc.toString() == QStringLiteral("attractor") && !firstAttr) firstAttr = &p;
+        if (p.effectFunc.toString() == QStringLiteral("life") && !secondLife) secondLife = &p;
+        if (p.effectFunc.toString() == QStringLiteral("pointsBillboardRender") && !secondBb) secondBb = &p;
+    }
+    check(emitNodes.size() == 2, "two emitter nodes detected");
+    check(firstAttr && firstAttr->inheritsStateSize && firstAttr->uniforms.value(QStringLiteral("stateSize")).toInt() == 64
+              && firstAttr->uniforms.value(QStringLiteral("stateSize_") + emitNodes[0]).toInt() == 64,
+          "2.x attractor preserves emitter stateSize x64");
+    check(secondLife && secondLife->inheritsStateSize && secondLife->uniforms.value(QStringLiteral("stateSize")).toInt() == 256
+              && secondLife->uniforms.value(QStringLiteral("stateSize_") + emitNodes[1]).toInt() == 256,
+          "2.x second emitter resets own stateSize default 256");
+    check(secondBb && secondBb->inheritsStateSize && secondBb->uniforms.value(QStringLiteral("stateSize")).toInt() == 256
+              && secondBb->uniforms.value(QStringLiteral("stateSize_") + emitNodes[1]).toInt() == 256,
+          "2.x billboard renderer preserves second emitter stateSize 256");
+
+    const nm::Graph g2 = nm::compileGraph(src2, reg);
+    int inheritedGraphPasses = 0;
+    for (const auto& gp : g2.passes) {
+        if (gp.inheritsStateSize) ++inheritedGraphPasses;
+    }
+    check(inheritedGraphPasses >= 3, "compiled nm::Graph round-trips inheritsStateSize");
+
+    const QString src1 = QStringLiteral(
+        "search synth, points, render\n"
+        "shaders 1\n"
+        "solid().pointsEmit(stateSize: x64).life().pointsRender().write(o0)\n"
+        "render(o0)\n");
+    const auto val1 = compileValidate(src1, reg);
+    const auto exp1 = nm::expand(val1, reg);
+    check(exp1.errors.isEmpty(), "shaders 1 particle chain expands without errors");
+    const nm::ExpandedPass* legLife = nullptr;
+    for (const auto& p : exp1.passes) {
+        if (p.effectFunc.toString() == QStringLiteral("life") && !legLife) legLife = &p;
+    }
+    check(legLife && !legLife->inheritsStateSize && legLife->uniforms.value(QStringLiteral("stateSize")).toInt() == 256,
+          "shaders 1 preserves 1.x downstream stateSize overwrite");
+}
+
 } // namespace
 
 int main() {
@@ -523,6 +578,7 @@ int main() {
     testElementIdAndCooperatingGroups(reg);
     testInlineStartersAndParticleForwarding();
     testPortableAdmission();
+    testEmitterStateSizePreservation(reg);
 
     if (g_failures > 0) {
         std::cerr << g_failures << " failure(s)\n";

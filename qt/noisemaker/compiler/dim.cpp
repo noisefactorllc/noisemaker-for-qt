@@ -12,7 +12,7 @@ bool referencesParam(const QJsonValue& d) {
 
 QJsonValue scope(const QJsonValue& d, const QString& scopeSuffix, QMap<QString, QString>& scopedParamMap,
                   const QString& stateSizeScope, const QString& volumeSizeParam,
-                  const SizeParamClaim& chainSizeParam) {
+                  const SizeParamClaim& chainSizeParam, bool recordStateSizeParam) {
     if (!d.isObject()) return d;
     QJsonObject o = d.toObject();
     // `param` takes precedence, matching the reference's if/else-if chain
@@ -21,10 +21,12 @@ QJsonValue scope(const QJsonValue& d, const QString& scopeSuffix, QMap<QString, 
     if (o.contains(QStringLiteral("param"))) {
         const QString original = o.value(QStringLiteral("param")).toString();
         QString scoped;
+        bool usedStateSizeScope = false;
         if (original == QStringLiteral("volumeSize") && !volumeSizeParam.isEmpty()) {
             scoped = volumeSizeParam;
         } else if (original == QStringLiteral("stateSize") && !stateSizeScope.isEmpty()) {
             scoped = original + QLatin1Char('_') + stateSizeScope;
+            usedStateSizeScope = true;
         } else {
             // Particle-scoped or inherited dimensions keep the base name;
             // everything else goes through the expander's size-param claim.
@@ -34,7 +36,7 @@ QJsonValue scope(const QJsonValue& d, const QString& scopeSuffix, QMap<QString, 
         }
         // An inherited dimension reads the scope's value and never writes
         // this effect's own value over it.
-        if (o.value(QStringLiteral("inherit")).toBool(false) == false) {
+        if (o.value(QStringLiteral("inherit")).toBool(false) == false && (!usedStateSizeScope || recordStateSizeParam)) {
             scopedParamMap.insert(original, scoped);
         }
         o.insert(QStringLiteral("param"), scoped);

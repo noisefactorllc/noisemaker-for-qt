@@ -229,6 +229,7 @@ QJsonObject normalizePass(const ExpandedPass& pass, const QJsonObject& defineMap
     out.insert(QStringLiteral("nodeId"), pass.nodeId.isUndefined() ? QJsonValue(QJsonValue::Null) : pass.nodeId);
     if (!pass.stepIndex.isUndefined()) out.insert(QStringLiteral("stepIndex"), pass.stepIndex);
     if (pass.inheritsVolumeSize) out.insert(QStringLiteral("inheritsVolumeSize"), true);
+    if (pass.inheritsStateSize) out.insert(QStringLiteral("inheritsStateSize"), true);
     out.insert(QStringLiteral("scopedParams"), pass.scopedParams.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(pass.scopedParams));
     // Pass-level uniform aliases (reference bd773801 expander.js uniformAliases):
     // { shaderUniform: globalName } for a pass fed from a differently named

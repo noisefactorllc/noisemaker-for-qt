@@ -72,7 +72,8 @@ bool referencesParam(const QJsonValue& d);
 // the pre-GAP-059 behavior exactly.
 QJsonValue scope(const QJsonValue& d, const QString& scopeSuffix, QMap<QString, QString>& scopedParamMap,
                   const QString& stateSizeScope = QString(), const QString& volumeSizeParam = QString(),
-                  const SizeParamClaim& chainSizeParam = SizeParamClaim());
+                  const SizeParamClaim& chainSizeParam = SizeParamClaim(),
+                  bool recordStateSizeParam = true);
 
 } // namespace nm::dim
 

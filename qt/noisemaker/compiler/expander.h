@@ -128,6 +128,7 @@ struct ExpandedPass {
     QJsonValue stepIndex = QJsonValue(QJsonValue::Undefined);       // undefined ONLY for the final-chain blit
 
     bool inheritsVolumeSize = false;  // emitted only if true (both raw + normalized shapes)
+    bool inheritsStateSize = false;   // emitted only if true (both raw + normalized shapes)
 
     QJsonObject uniformSpecs;  // effect passes only; absent (empty + not emitted) on blit
     bool hasUniformSpecs = false;

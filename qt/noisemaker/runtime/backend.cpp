@@ -735,7 +735,8 @@ void broadcastChainScopedParam(Graph& graph, int sourceIndex, const QString& uni
         Pass& other = graph.passes[i];
         if (!other.uniforms.contains(scopedName)) continue;
         other.uniforms.insert(scopedName, value);
-        if (uniformName == QStringLiteral("volumeSize") && other.inheritsVolumeSize
+        if (((uniformName == QStringLiteral("volumeSize") && other.inheritsVolumeSize)
+             || (uniformName == QStringLiteral("stateSize") && other.inheritsStateSize))
             && other.uniforms.contains(uniformName)) {
             other.uniforms.insert(uniformName, value);
         }
@@ -1144,7 +1145,8 @@ int Backend::applyStepParameterValues(Graph& graph, const EffectRegistry& regist
                 }
                 continue;
             }
-            if (uniformName == QStringLiteral("volumeSize") && pass.inheritsVolumeSize) continue;
+            if ((uniformName == QStringLiteral("volumeSize") && pass.inheritsVolumeSize)
+                || (uniformName == QStringLiteral("stateSize") && pass.inheritsStateSize)) continue;
 
             const QJsonValue converted = convertParameterForUniform(it.value(), spec, &registry.enums());
             pass.uniforms.insert(uniformName, converted);
@@ -2043,7 +2045,8 @@ void Backend::resolveFunctionValues(Graph& graph) {
             const QString uniformName = specUniform.isEmpty() ? it.key() : specUniform;
             Pass& target = graph.passes[passIndex];
             // Consumer passes take volumeSize from the upstream emitter.
-            if (uniformName == QStringLiteral("volumeSize") && target.inheritsVolumeSize) continue;
+            if ((uniformName == QStringLiteral("volumeSize") && target.inheritsVolumeSize)
+                || (uniformName == QStringLiteral("stateSize") && target.inheritsStateSize)) continue;
             if (!isFunctionValue(target.uniforms.value(uniformName))) continue;
             const QJsonValue resolved = resolveFunctionValue(spec);
             if (resolved.isUndefined()) continue;
