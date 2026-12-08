@@ -15,7 +15,7 @@ set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 COMPONENTS Core Gui Quick REQUIRED)
 
-find_package(noisemaker-qt 0.1 CONFIG QUIET COMPONENTS Quick)
+find_package(noisemaker-qt 2.0 CONFIG QUIET COMPONENTS Quick)
 if(noisemaker-qt_FOUND)
     message(STATUS "examples/quick: using installed noisemaker-qt package (data root: ${NOISEMAKER_QT_DATA_ROOT})")
     set(NM_EXAMPLE_DATA_ROOT ${NOISEMAKER_QT_DATA_ROOT})

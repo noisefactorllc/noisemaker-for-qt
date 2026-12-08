@@ -566,7 +566,9 @@ QMap<QString, QString> loadSharedShaderSources(const QString& dataRoot) {
     for (const QString& fileName : files) {
         QFile file(sharedDir.filePath(fileName));
         if (!file.open(QIODevice::ReadOnly)) continue;
-        result.insert(QStringLiteral("shared/") + fileName, QString::fromUtf8(file.readAll()));
+        QString content = QString::fromUtf8(file.readAll());
+        content.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+        result.insert(QStringLiteral("shared/") + fileName, content);
     }
     return result;
 }

@@ -138,11 +138,24 @@ void testSharedHashAndIncludes() {
     check(assembled.startsWith("#version 330 core\n"), "assembleShader emits desktop 330 core header");
     check(assembled.contains("uint nm_hash_u32("), "assembleShader expands shared/hash.glsl");
 
-    // Disk-backed shared/*.glsl loading + additional shared module resolution
+    // Disk-backed shared/*.glsl loading + CRLF normalization + additional shared module resolution
     const QMap<QString, QString> diskShared = nm::loadSharedShaderSources(nm::EffectRegistry::defaultDataRoot());
     check(diskShared.contains(QStringLiteral("shared/hash.glsl"))
               && diskShared.value(QStringLiteral("shared/hash.glsl")) == nm::builtinSharedHashGlsl(),
           "loadSharedShaderSources loads tracked qt/noisemaker/shaders/shared/hash.glsl byte-identically");
+    {
+        QTemporaryDir crlfDir;
+        check(crlfDir.isValid(), "crlf shared shader temp dir created");
+        QDir(crlfDir.path()).mkpath(QStringLiteral("shaders/shared"));
+        QFile crlfFile(crlfDir.path() + QStringLiteral("/shaders/shared/crlf_probe.glsl"));
+        check(crlfFile.open(QIODevice::WriteOnly), "crlf shared shader temp file opened");
+        crlfFile.write("float nm_crlf_fn() {\r\n    return 1.0;\r\n}\r\n");
+        crlfFile.close();
+        const QMap<QString, QString> crlfShared = nm::loadSharedShaderSources(crlfDir.path());
+        check(crlfShared.value(QStringLiteral("shared/crlf_probe.glsl"))
+                  == QStringLiteral("float nm_crlf_fn() {\n    return 1.0;\n}\n"),
+              "loadSharedShaderSources normalizes CRLF to LF for cross-platform parity");
+    }
     QMap<QString, QString> extraShared = diskShared;
     extraShared.insert(QStringLiteral("shared/extra.glsl"), QStringLiteral("float nm_extra_fn() { return 0.5; }\n"));
     const QByteArray assembledExtra = nm::assembleShader(
