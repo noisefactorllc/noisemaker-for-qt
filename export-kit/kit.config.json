@@ -9,6 +9,7 @@
     "engine": "engine",
     "effects": "engine",
     "fonts": "engine",
+    "legacy_1x": "engine",
     "share": "engine",
     "shaders": "shaders"
   },
@@ -17,6 +18,7 @@
     { "from": "qt/noisemaker/runtime", "to": "engine/noisemaker/runtime" },
     { "from": "qt/noisemaker/effects", "to": "effects" },
     { "from": "qt/noisemaker/fonts", "to": "fonts" },
+    { "from": "qt/noisemaker/legacy_1x", "to": "legacy_1x" },
     { "from": "qt/noisemaker/share", "to": "share" },
     { "from": "qt/noisemaker/shaders", "to": "shaders" }
   ],
@@ -34,6 +36,10 @@
     "LICENSES/Nunito-OFL.txt",
     "LICENSES/acorn-MIT.txt",
     "LICENSES/skia-BSD.txt",
+    "legacy_1x/editions.json",
+    "legacy_1x/catalog.json",
+    "legacy_1x/shaders.json",
+    "shaders/shared/hash.glsl",
     "share/meshes/sphere.obj"
   ],
   "shaderLayout": {
@@ -51,5 +57,5 @@
     "excludeNames": [],
     "excludeIds": []
   },
-  "engineBytesFrom": ["engine/", "effects/", "fonts/", "share/"]
+  "engineBytesFrom": ["engine/", "effects/", "fonts/", "legacy_1x/", "share/"]
 }

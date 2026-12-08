@@ -65,15 +65,15 @@ Noisedeck exports the program, not the media or the live devices it ran with. Su
 | `noisedeck-export.json` | What was exported, when, and from which port commit (`kitSha`). |
 | `CMakeLists.txt`, `src/` | The renderer: command line, input files and the render loop. |
 | `engine/` | The Noisemaker for Qt compiler and runtime. Present if you kept **include engine code** checked. |
-| `effects/`, `fonts/`, `share/` | Effect definitions, the bundled Nunito font and the built-in meshes, read at run time. Present with the engine code. |
+| `effects/`, `fonts/`, `legacy_1x/`, `share/` | Effect definitions, the bundled Nunito font, bundled 1.x shader editions (`shaders 1`) and the built-in meshes, read at run time. Present with the engine code. |
 | `shaders/` | The desktop GLSL `.frag` and `.vert` stages the engine loads at run time. Present if you kept **include shader code** checked. |
 | `LICENSES/` | Licenses for everything shipped here. |
 
-The export includes no WebGPU, Unity, Godot or TouchDesigner shaders. The renderer reads `effects/`, `fonts/`, `share/` and `shaders/` from this folder at run time, so keep them beside `CMakeLists.txt`.
+The export includes no WebGPU, Unity, Godot or TouchDesigner shaders. The renderer reads `effects/`, `fonts/`, `legacy_1x/`, `share/` and `shaders/` from this folder at run time, so keep them beside `CMakeLists.txt`.
 
 ## Export options
 
-The default export includes both the pinned `noisemaker-for-qt` C++ engine and effect catalog and its matching shader corpus. If you omitted either source-code option in Noisedeck, copy the same files from a checkout of the Qt port at the commit that `kitSha` in `noisedeck-export.json` names: `qt/noisemaker/compiler/` and `qt/noisemaker/runtime/` to `engine/noisemaker/`, and `qt/noisemaker/effects/`, `qt/noisemaker/fonts/`, `qt/noisemaker/share/` and `qt/noisemaker/shaders/` to `effects/`, `fonts/`, `share/` and `shaders/`.
+The default export includes both the pinned `noisemaker-for-qt` C++ engine and effect catalog and its matching shader corpus. If you omitted either source-code option in Noisedeck, copy the same files from a checkout of the Qt port at the commit that `kitSha` in `noisedeck-export.json` names: `qt/noisemaker/compiler/` and `qt/noisemaker/runtime/` to `engine/noisemaker/`, and `qt/noisemaker/effects/`, `qt/noisemaker/fonts/`, `qt/noisemaker/legacy_1x/`, `qt/noisemaker/share/` and `qt/noisemaker/shaders/` to `effects/`, `fonts/`, `legacy_1x/`, `share/` and `shaders/`.
 
 ## License
 
