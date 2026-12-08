@@ -56,8 +56,65 @@ void lowerTraceThreadPriority() {
 #endif
 }
 
+#if defined(_WIN32)
+double windowsTraceCyclesPerNanosecond() {
+    // QueryThreadCycleTime advances on every context switch with sub-microsecond
+    // precision, avoiding GetThreadTimes's 15.625 ms OS timer-tick quantum that
+    // exceeds FrameGate::ceiling() (~5.1 ms on 4 threads) and drives credit
+    // deeply negative for multiple frames. Calibrate once at normal priority by
+    // bracketing [c0, c1] strictly inside [t0, t1] across short trials and
+    // keeping the maximum observed cycles/ns rate (preemption can only lower
+    // the ratio, never inflate it).
+    double bestRate = 0.0;
+    static std::atomic<std::uint64_t> sink{0};
+    for (int trial = 0; trial < 5; ++trial) {
+        const auto t0 = std::chrono::steady_clock::now();
+        ULONG64 c0 = 0;
+        if (!QueryThreadCycleTime(GetCurrentThread(), &c0)) return 0.0;
+        std::uint64_t acc = static_cast<std::uint64_t>(trial) + 1u;
+        while (std::chrono::duration_cast<std::chrono::microseconds>(
+                   std::chrono::steady_clock::now() - t0).count() < 250) {
+            for (int i = 0; i < 64; ++i) {
+                acc = acc * 6364136223846793005ull + 1442695040888963407ull;
+            }
+        }
+        sink.store(acc, std::memory_order_relaxed);
+        ULONG64 c1 = 0;
+        if (!QueryThreadCycleTime(GetCurrentThread(), &c1)) return 0.0;
+        const auto t1 = std::chrono::steady_clock::now();
+        const auto wallNs = std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
+        if (wallNs > 0 && c1 > c0) {
+            const double rate = static_cast<double>(c1 - c0) / static_cast<double>(wallNs);
+            if (rate > bestRate) bestRate = rate;
+        }
+    }
+    if (!(bestRate >= 0.05 && bestRate <= 100.0)) return 0.0;
+    return bestRate;
+}
+
+double windowsCyclesPerNanosecond() {
+    static const double rate = windowsTraceCyclesPerNanosecond();
+    return rate;
+}
+#endif
+
 std::int64_t traceCpuNanoseconds() {
 #if defined(_WIN32)
+    const double rate = windowsCyclesPerNanosecond();
+    if (rate > 0.0) {
+        ULONG64 cycles = 0;
+        if (QueryThreadCycleTime(GetCurrentThread(), &cycles)) {
+            thread_local bool hasBase = false;
+            thread_local ULONG64 baseCycles = 0;
+            if (!hasBase) {
+                baseCycles = cycles;
+                hasBase = true;
+            }
+            if (cycles >= baseCycles) {
+                return static_cast<std::int64_t>(static_cast<double>(cycles - baseCycles) / rate);
+            }
+        }
+    }
     FILETIME creation, exit, kernel, user;
     if (GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel, &user)) {
         const auto ticks = [](const FILETIME& value) {
@@ -488,7 +545,13 @@ void flipRows(std::vector<std::uint8_t>& pixels, QSize size) {
 
 } // namespace
 
-AsyncOverlays::AsyncOverlays() : m_frameGate(std::make_shared<FrameGate>()) {}
+AsyncOverlays::AsyncOverlays() : m_frameGate(std::make_shared<FrameGate>()) {
+#if defined(_WIN32)
+    // Calibrate the cycle clock once on the caller's normal-priority thread
+    // before any lowered-priority trace worker contends with frame rendering.
+    (void)windowsCyclesPerNanosecond();
+#endif
+}
 
 AsyncOverlays::~AsyncOverlays() {
     clear();
