@@ -134,11 +134,12 @@ public:
     // std::runtime_error naming that directory when it holds no
     // definitions (missing, or not a data root).
     void loadAll(const QString& dataRoot);
+    const QString& dataRoot() const { return dataRoot_; }
 
     // Registers a single effect definition from raw JSON bytes (including
-    // Portable Effect v1/v2 packages with array or object-keyed `passes`).
-    // Throws std::runtime_error if a Portable Effect envelope carries an
-    // unsupported `format` or `version`.
+    // Portable Effect v2 packages with array or object-keyed `passes`).
+    // Throws std::runtime_error if a Portable Effect envelope declares
+    // `format` with an unsupported `format` or `version != 2`.
     void registerEffectJson(const QByteArray& rawJson);
 
     // Default dataRoot for repo-root tools: the NOISEMAKER_QT_DATA_ROOT
@@ -215,6 +216,7 @@ private:
     QMap<QString, QJsonObject> paramAliases_; // "<ns>.<func>" -> {oldName: newName}
     QJsonObject defineMap_;                   // "<ns>.<func>" -> {globalKey: DEFINE_NAME}
     QMap<QString, QByteArray> rawJson_;        // "<ns>.<func>" -> raw file bytes (T10)
+    QString dataRoot_;                        // set by loadAll(dataRoot); empty for in-memory registries
     Enums enums_;
 };
 

@@ -91,10 +91,14 @@ struct Graph {
     QString id;
     QString source;
     QString renderSurface;                 // e.g. "o0"; empty if the graph presents nothing
+    QString shaders;                       // requested `shaders` pragma precision (e.g. "1", "1.0", "1.0.353"), empty on 2.x
+    QString shadersEdition;                // resolved canonical 1.x edition (e.g. "1.5.48", "1.0.359", "1.0.353"), empty on 2.x
     QVector<Pass> passes;                  // execution order
     QHash<QString, QString> allocations;   // virtual texId -> phys_N (kept for traceability only;
                                             // NOT used for GPU texture aliasing — see task report)
     QHash<QString, TextureSpec> textures;  // texId -> spec
+
+    bool isLegacy1x() const { return !shaders.isEmpty() || !shadersEdition.isEmpty(); }
 
     // Parses graph JSON as produced by tools/export-graph.mjs / the live
     // compiler's normalizeGraph (docs/GRAPH-JSON-SCHEMA.md). Throws

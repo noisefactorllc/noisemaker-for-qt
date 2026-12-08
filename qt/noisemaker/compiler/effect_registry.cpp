@@ -167,6 +167,7 @@ QString EffectRegistry::defaultDataRoot() {
 }
 
 void EffectRegistry::loadAll(const QString& dataRoot) {
+    dataRoot_ = QDir::cleanPath(QDir(dataRoot).absolutePath());
     const QString effectsPath = QDir::cleanPath(QDir(dataRoot).absoluteFilePath(QStringLiteral("effects")));
     QDir effectsDir(effectsPath);
 
@@ -215,8 +216,10 @@ void EffectRegistry::registerEffect(const QByteArray& rawJson) {
     if (err.error != QJsonParseError::NoError || !doc.isObject()) return;
     QJsonObject def = doc.object();
 
-    // Fail-closed Portable Effect v1/v2 admission.
-    if (def.contains(QStringLiteral("format")) || def.contains(QStringLiteral("version"))) {
+    // Fail-closed Portable Effect v2 admission. Only definitions declaring
+    // `format` enter the Portable envelope path; legacy definitions without
+    // `format` register regardless of any `version` field.
+    if (def.contains(QStringLiteral("format"))) {
         const QJsonValue fmt = def.value(QStringLiteral("format"));
         if (!fmt.isString() || fmt.toString() != QStringLiteral("noisemaker-portable-effect")) {
             throw std::runtime_error("Unsupported Portable Effect format");
@@ -226,7 +229,7 @@ void EffectRegistry::registerEffect(const QByteArray& rawJson) {
             throw std::runtime_error("Unsupported Portable Effect version");
         }
         const double vd = ver.toDouble();
-        if (!std::isfinite(vd) || std::floor(vd) != vd || (vd != 1.0 && vd != 2.0)) {
+        if (!std::isfinite(vd) || std::floor(vd) != vd || vd != 2.0) {
             throw std::runtime_error("Unsupported Portable Effect version");
         }
     }

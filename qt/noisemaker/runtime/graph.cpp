@@ -117,6 +117,8 @@ Graph Graph::fromJson(const QByteArray& json) {
     graph.id = optionalString(root, QStringLiteral("id"));
     graph.source = optionalString(root, QStringLiteral("source"));
     graph.renderSurface = optionalString(root, QStringLiteral("renderSurface"));
+    graph.shaders = optionalString(root, QStringLiteral("shaders"));
+    graph.shadersEdition = optionalString(root, QStringLiteral("shadersEdition"));
 
     const QJsonValue passesValue = root.value(QStringLiteral("passes"));
     if (!passesValue.isArray()) {

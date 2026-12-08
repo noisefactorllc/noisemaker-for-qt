@@ -11,12 +11,21 @@ namespace nm {
 QString builtinSharedHashGlsl();
 
 // Fail-closed, comment-aware preprocessor for `#include "shared/..."` directives.
-// Each unique shared module is expanded at most once across nested/sequential includes.
-// Throws std::runtime_error on malformed syntax, non-shared or traversal paths,
-// missing modules, or circular includes.
+// Enforces whole-line `#include "shared/<name>.glsl"` syntax (no trailing comments),
+// rejects duplicate includes (`duplicate-include`), `#version` inside headers,
+// path traversal, missing modules, cycles, and depth > 8.
 QString expandShaderIncludes(const QString& source,
                              const QMap<QString, QString>& sharedSources = {},
                              const QString& shaderName = QStringLiteral("<shader>"));
+
+// Loads all `*.glsl` files from `<dataRoot>/shaders/shared/` keyed as `"shared/<file>"`.
+QMap<QString, QString> loadSharedShaderSources(const QString& dataRoot);
+
+// Canonical `nm-include-v1` SHA-256 hex digest over stagePath, stageSource,
+// and expanded shared include dependencies (UTF-8 byte-sorted, u64be length-prefixed).
+QString digestShaderIncludes(const QString& stagePath,
+                             const QString& stageSource,
+                             const QMap<QString, QString>& sharedSources = {});
 
 // True if `source` references packHalf2x16 or unpackHalf2x16 as a whole
 // identifier (not merely as a substring of a longer name). Combined with
@@ -71,6 +80,9 @@ bool shaderNeedsPackHalfPolyfill(const QString& source);
 // byte-match the reference's own define-block ordering.
 //
 // Pure function; no GL state, no I/O. Unit-tested directly.
-QByteArray assembleShader(const QString& source, const QJsonObject& defines, bool needsPackPolyfill);
+QByteArray assembleShader(const QString& source,
+                          const QJsonObject& defines,
+                          bool needsPackPolyfill,
+                          const QMap<QString, QString>& sharedSources = {});
 
 } // namespace nm

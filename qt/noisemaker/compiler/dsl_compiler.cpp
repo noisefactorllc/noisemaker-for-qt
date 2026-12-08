@@ -3,6 +3,7 @@
 
 #include "effect_registry.h"
 #include "expander.h"
+#include "legacy_1x_store.h"
 #include "lexer.h"
 #include "parser.h"
 #include "resources.h"
@@ -255,13 +256,20 @@ QJsonObject normalizePrograms(const QJsonObject& programs) {
 
 QJsonObject normalizeGraph(const QString& id, const QString& source, const QJsonValue& renderSurface,
                             const QVector<ExpandedPass>& passes, const QJsonObject& allocations,
-                            const QJsonObject& textures, const QJsonObject& programs, const QJsonObject& defineMap) {
+                            const QJsonObject& textures, const QJsonObject& programs, const QJsonObject& defineMap,
+                            const QString& shaders = QString(), const QString& shadersEdition = QString()) {
     QJsonObject out;
     out.insert(QStringLiteral("id"), id);
     out.insert(QStringLiteral("source"), source);
     out.insert(QStringLiteral("renderSurface"), (renderSurface.isUndefined() || renderSurface.isNull())
                                                      ? QJsonValue(QJsonValue::Null)
                                                      : renderSurface);
+    if (!shaders.isEmpty()) {
+        out.insert(QStringLiteral("shaders"), shaders);
+    }
+    if (!shadersEdition.isEmpty()) {
+        out.insert(QStringLiteral("shadersEdition"), shadersEdition);
+    }
     QJsonArray normPasses;
     for (const ExpandedPass& p : passes) normPasses.append(normalizePass(p, defineMap));
     out.insert(QStringLiteral("passes"), normPasses);
@@ -347,7 +355,35 @@ QJsonObject compileGraphJson(const QString& source, EffectRegistry& registry,
     // Keep the parser's private keys for validate() (Ident positions, let
     // statement order); validate() strips them from everything it emits.
     const QJsonObject ast = nm::parseKeepingPrivateKeys(tokens, options);
-    const QJsonObject validated = nm::validate(ast, registry);
+
+    QString shadersRequested;
+    const QJsonValue astShaders = ast.value(QStringLiteral("shaders"));
+    if (astShaders.isObject() && astShaders.toObject().value(QStringLiteral("value")).isString()) {
+        shadersRequested = astShaders.toObject().value(QStringLiteral("value")).toString();
+    } else if (astShaders.isString()) {
+        shadersRequested = astShaders.toString();
+    }
+
+    EffectRegistry* activeRegistry = &registry;
+    QString resolvedEdition;
+    if (!shadersRequested.isEmpty()) {
+        const auto store = Legacy1xStore::cachedFor(registry.dataRoot());
+        if (!store) {
+            const QJsonArray errs{QJsonObject{{QStringLiteral("message"),
+                QStringLiteral("ERR_UNSUPPORTED_SHADERS_EDITION: legacy 1.x store is unavailable for shaders %1")
+                    .arg(shadersRequested)}}};
+            throw CompilationError(QStringLiteral("ERR_UNSUPPORTED_SHADERS_EDITION"), QJsonArray(), errs);
+        }
+        try {
+            resolvedEdition = store->resolveEdition(shadersRequested);
+            activeRegistry = &store->registryFor(resolvedEdition);
+        } catch (const std::exception& e) {
+            const QJsonArray errs{QJsonObject{{QStringLiteral("message"), QString::fromUtf8(e.what())}}};
+            throw CompilationError(QStringLiteral("ERR_UNSUPPORTED_SHADERS_EDITION"), QJsonArray(), errs);
+        }
+    }
+
+    const QJsonObject validated = nm::validate(ast, *activeRegistry);
 
     const QJsonArray diagnostics = validated.value(QStringLiteral("diagnostics")).toArray();
     for (const QJsonValue& dv : diagnostics) {
@@ -356,7 +392,7 @@ QJsonObject compileGraphJson(const QString& source, EffectRegistry& registry,
         }
     }
 
-    ExpandResult expanded = nm::expand(validated, registry);
+    ExpandResult expanded = nm::expand(validated, *activeRegistry);
     if (!expanded.errors.isEmpty()) {
         throw CompilationError(QStringLiteral("ERR_EXPANSION_FAILED"), QJsonArray(), expanded.errors);
     }
@@ -382,7 +418,7 @@ QJsonObject compileGraphJson(const QString& source, EffectRegistry& registry,
     const QString id = hashSource(source);
 
     return normalizeGraph(id, source, expanded.renderSurface, expanded.passes, allocations, textures,
-                           expanded.programs, registry.defineMap());
+                           expanded.programs, activeRegistry->defineMap(), shadersRequested, resolvedEdition);
 }
 
 nm::Graph compileGraph(const QString& source, EffectRegistry& registry,

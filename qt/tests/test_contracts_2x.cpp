@@ -4,6 +4,7 @@
 #include "compiler/effect_registry.h"
 #include "compiler/effect_validator.h"
 #include "compiler/expander.h"
+#include "compiler/legacy_1x_store.h"
 #include "compiler/lexer.h"
 #include "compiler/noisemaker_hash.h"
 #include "compiler/parser.h"
@@ -14,11 +15,13 @@
 #include "runtime/pingpong.h"
 #include "runtime/shader_assembly.h"
 
+#include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
 #include <QString>
+#include <QTemporaryDir>
 
 #include <cmath>
 #include <cstdint>
@@ -26,6 +29,40 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+
+namespace nm {
+
+struct BackendTestAccess {
+    static void setDataRoot(Backend& b, const QString& root) {
+        b.m_dataRoot = root;
+        b.m_sharedShaderSources = loadSharedShaderSources(root);
+        b.m_legacy1xStore.reset();
+        b.m_effectDefinitionCache.clear();
+    }
+    static void activateGraphEdition(Backend& b, const Graph& g) {
+        b.activateGraphEdition(g);
+    }
+    static QString editionProgramCacheKey(const Backend& b, const Pass& p) {
+        return b.editionProgramCacheKey(p);
+    }
+    static QByteArray loadEffectSource(const Backend& b, const Pass& p) {
+        return b.loadEffectSource(p);
+    }
+    static QByteArray loadVertexSource(const Backend& b, const Pass& p) {
+        return b.loadVertexSource(p);
+    }
+    static const QJsonObject& effectDefinition(Backend& b, const QString& ns, const QString& func) {
+        return b.effectDefinition(ns, func);
+    }
+    static bool isLegacy1xActive(const Backend& b) {
+        return b.m_currentLegacy1x;
+    }
+    static QString activeEdition(const Backend& b) {
+        return b.m_currentShadersEdition;
+    }
+};
+
+} // namespace nm
 
 namespace {
 
@@ -71,23 +108,59 @@ void testSharedHashAndIncludes() {
     check(nm::hash::cellHash2(-123, 456, 42u) == 944083597u, "cellHash2 matches exact vector");
     check(nm::hash::cellHash3(-1, -2, -3, 7u) == 2712296320u, "cellHash3 matches exact vector");
 
-    // Fail-closed comment-aware #include expansion + deduplication
+    // Fail-closed comment-aware #include expansion
     const QString src = QStringLiteral(
         "#version 300 es\n"
         "// #include \"shared/nonexistent.glsl\"\n"
         "/* #include \"../escape.glsl\" */\n"
         "#include \"shared/hash.glsl\"\n"
-        "#include \"shared/hash.glsl\"\n"
         "void main() { uint h = nm_hash_u32(1u); }\n");
     const QString expanded = nm::expandShaderIncludes(src);
     check(expanded.count(QStringLiteral("uint nm_hash_u32(")) == 1,
-          "expandShaderIncludes expands shared/hash.glsl once and deduplicates");
+          "expandShaderIncludes expands shared/hash.glsl once");
     check(expanded.contains(QStringLiteral("// #include \"shared/nonexistent.glsl\"")),
           "commented #include is ignored");
+
+    // Duplicate #include must fail closed with duplicate-include
+    bool dupThrew = false;
+    try {
+        (void)nm::expandShaderIncludes(QStringLiteral(
+            "#version 300 es\n"
+            "#include \"shared/hash.glsl\"\n"
+            "#include \"shared/hash.glsl\"\n"
+            "void main() {}\n"));
+    } catch (const std::runtime_error& e) {
+        dupThrew = QString::fromUtf8(e.what()).contains(QStringLiteral("duplicate-include"));
+    }
+    check(dupThrew, "duplicate #include throws duplicate-include");
 
     const QByteArray assembled = nm::assembleShader(src, QJsonObject(), false);
     check(assembled.startsWith("#version 330 core\n"), "assembleShader emits desktop 330 core header");
     check(assembled.contains("uint nm_hash_u32("), "assembleShader expands shared/hash.glsl");
+
+    // Disk-backed shared/*.glsl loading + additional shared module resolution
+    const QMap<QString, QString> diskShared = nm::loadSharedShaderSources(nm::EffectRegistry::defaultDataRoot());
+    check(diskShared.contains(QStringLiteral("shared/hash.glsl"))
+              && diskShared.value(QStringLiteral("shared/hash.glsl")) == nm::builtinSharedHashGlsl(),
+          "loadSharedShaderSources loads tracked qt/noisemaker/shaders/shared/hash.glsl byte-identically");
+    QMap<QString, QString> extraShared = diskShared;
+    extraShared.insert(QStringLiteral("shared/extra.glsl"), QStringLiteral("float nm_extra_fn() { return 0.5; }\n"));
+    const QByteArray assembledExtra = nm::assembleShader(
+        QStringLiteral("#version 300 es\n#include \"shared/extra.glsl\"\nvoid main() { float v = nm_extra_fn(); }\n"),
+        QJsonObject(), false, extraShared);
+    check(assembledExtra.contains("float nm_extra_fn()"),
+          "assembleShader resolves non-hash shared/*.glsl modules from sharedSources");
+
+    // Canonical cross-engine nm-include-v1 digest vector
+    const QMap<QString, QString> digestDeps{
+        {QStringLiteral("shared/hash.glsl"), QStringLiteral("uint h(){return 1u;}\n")},
+    };
+    const QString digest = nm::digestShaderIncludes(
+        QStringLiteral("glsl/main.glsl"),
+        QStringLiteral("#include \"shared/hash.glsl\"\nvoid main(){}\n"),
+        digestDeps);
+    check(digest == QStringLiteral("d70f5102b3651409f6b64e5d6c92c6db88333a75576b16ececebbe3824efb5f0"),
+          "digestShaderIncludes matches canonical cross-engine nm-include-v1 vector");
 
     const QStringList badIncludes = {
         QStringLiteral("#include <shared/hash.glsl>\n"),
@@ -95,6 +168,8 @@ void testSharedHashAndIncludes() {
         QStringLiteral("#include \"other/hash.glsl\"\n"),
         QStringLiteral("#include \"shared/missing.glsl\"\n"),
         QStringLiteral("#include \"shared/hash.glsl\" trailing\n"),
+        QStringLiteral("#include \"shared/hash.glsl\" // comment\n"),
+        QStringLiteral("#include \"shared/hash.glsl\" /* comment */\n"),
     };
     for (const QString& bad : badIncludes) {
         bool threw = false;
@@ -105,6 +180,16 @@ void testSharedHashAndIncludes() {
         }
         check(threw, "invalid or missing #include throws fail-closed");
     }
+
+    QMap<QString, QString> withVersion;
+    withVersion.insert(QStringLiteral("shared/bad.glsl"), QStringLiteral("#version 300 es\nfloat f(){return 0.0;}\n"));
+    bool versionThrew = false;
+    try {
+        (void)nm::expandShaderIncludes(QStringLiteral("#include \"shared/bad.glsl\"\n"), withVersion);
+    } catch (const std::runtime_error&) {
+        versionThrew = true;
+    }
+    check(versionThrew, "#version inside shared header throws fail-closed");
 
     QMap<QString, QString> cyclic;
     cyclic.insert(QStringLiteral("shared/a.glsl"), QStringLiteral("#include \"shared/b.glsl\"\n"));
@@ -127,6 +212,121 @@ void testShadersPragma(nm::EffectRegistry& reg) {
         const QJsonObject val = compileValidate(src, reg);
         check(val.value(QStringLiteral("shaders")).toString() == ver,
               "validator propagates exact shaders pragma precision");
+    }
+
+    // Isolated legacy 1.x edition store: definitions AND raw GLSL shaders per edition
+    const QString dataRoot = nm::EffectRegistry::defaultDataRoot();
+    const auto store = nm::Legacy1xStore::cachedFor(dataRoot);
+    check(store != nullptr && store->isLoaded(), "Legacy1xStore loads bundled immutable 1.x editions");
+    if (store) {
+        check(store->resolveEdition(QStringLiteral("1")) == QStringLiteral("1.5.48"), "shaders 1 -> 1.5.48");
+        check(store->resolveEdition(QStringLiteral("1.5")) == QStringLiteral("1.5.48"), "shaders 1.5 -> 1.5.48");
+        check(store->resolveEdition(QStringLiteral("1.0")) == QStringLiteral("1.0.359"), "shaders 1.0 -> 1.0.359");
+        check(store->resolveEdition(QStringLiteral("1.0.353")) == QStringLiteral("1.0.353"), "shaders 1.0.353 -> 1.0.353");
+
+        const QByteArray sh1548 = store->shaderSource(
+            QStringLiteral("1.5.48"), QStringLiteral("render"), QStringLiteral("renderLandscape3d"),
+            QStringLiteral("landscape.frag"));
+        const QByteArray sh10359 = store->shaderSource(
+            QStringLiteral("1.0.359"), QStringLiteral("render"), QStringLiteral("renderLandscape3d"),
+            QStringLiteral("landscape.frag"));
+        const QByteArray sh10353 = store->shaderSource(
+            QStringLiteral("1.0.353"), QStringLiteral("render"), QStringLiteral("renderLandscape3d"),
+            QStringLiteral("landscape.frag"));
+        check(!sh1548.isEmpty() && !sh10359.isEmpty() && !sh10353.isEmpty(),
+              "renderLandscape3d/landscape.frag bundled across all three 1.x editions");
+        check(sh1548 != sh10359 && sh10359 != sh10353,
+              "renderLandscape3d/landscape.frag carries distinct immutable GLSL per 1.x edition");
+
+        const QByteArray vert1548 = store->shaderSource(
+            QStringLiteral("1.5.48"), QStringLiteral("render"), QStringLiteral("pointsRender"),
+            QStringLiteral("deposit.vert"));
+        check(!vert1548.isEmpty(), "legacy 1.x bundle supplies stage-named vertex shaders");
+
+        // Compile graphs per precision and verify Backend resolves edition-isolated shaders + cache keys
+        const QString p1 = QStringLiteral("search synth, render\nshaders 1\nnoise().write(o0)\nrender(o0)");
+        const QString p10 = QStringLiteral("search synth, render\nshaders 1.0\nnoise().write(o0)\nrender(o0)");
+        const QString p353 = QStringLiteral("search synth, render\nshaders 1.0.353\nnoise().write(o0)\nrender(o0)");
+        const QString p2x = QStringLiteral("search synth, render\nnoise().write(o0)\nrender(o0)");
+
+        const nm::Graph g1 = nm::compileGraph(p1, reg);
+        const nm::Graph g10 = nm::compileGraph(p10, reg);
+        const nm::Graph g353 = nm::compileGraph(p353, reg);
+        const nm::Graph g2x = nm::compileGraph(p2x, reg);
+
+        check(g1.isLegacy1x() && g1.shaders == QStringLiteral("1") && g1.shadersEdition == QStringLiteral("1.5.48"),
+              "compileGraph round-trips shaders 1 -> edition 1.5.48");
+        check(g10.isLegacy1x() && g10.shaders == QStringLiteral("1.0") && g10.shadersEdition == QStringLiteral("1.0.359"),
+              "compileGraph round-trips shaders 1.0 -> edition 1.0.359");
+        check(g353.isLegacy1x() && g353.shaders == QStringLiteral("1.0.353") && g353.shadersEdition == QStringLiteral("1.0.353"),
+              "compileGraph round-trips shaders 1.0.353 -> edition 1.0.353");
+        check(!g2x.isLegacy1x() && g2x.shaders.isEmpty() && g2x.shadersEdition.isEmpty(),
+              "2.x compileGraph omits shaders / shadersEdition");
+
+        nm::Backend backend;
+        nm::BackendTestAccess::setDataRoot(backend, dataRoot);
+        nm::Pass landscapePass;
+        landscapePass.effectNamespace = QStringLiteral("render");
+        landscapePass.func = QStringLiteral("renderLandscape3d");
+        landscapePass.effectKey = QStringLiteral("render.renderLandscape3d");
+        landscapePass.progName = QStringLiteral("landscape");
+
+        nm::BackendTestAccess::activateGraphEdition(backend, g1);
+        const QByteArray b1548 = nm::BackendTestAccess::loadEffectSource(backend, landscapePass);
+        const QString k1548 = nm::BackendTestAccess::editionProgramCacheKey(backend, landscapePass);
+        nm::BackendTestAccess::activateGraphEdition(backend, g10);
+        const QByteArray b10359 = nm::BackendTestAccess::loadEffectSource(backend, landscapePass);
+        const QString k10359 = nm::BackendTestAccess::editionProgramCacheKey(backend, landscapePass);
+        nm::BackendTestAccess::activateGraphEdition(backend, g353);
+        const QByteArray b10353 = nm::BackendTestAccess::loadEffectSource(backend, landscapePass);
+        const QString k10353 = nm::BackendTestAccess::editionProgramCacheKey(backend, landscapePass);
+        nm::BackendTestAccess::activateGraphEdition(backend, g2x);
+        const QString k2x = nm::BackendTestAccess::editionProgramCacheKey(backend, landscapePass);
+        check(b1548 == sh1548 && b10359 == sh10359 && b10353 == sh10353,
+              "Backend::loadEffectSource serves exact bundled GLSL for each 1.x edition");
+        check(k1548 != k10359 && k10359 != k10353 && k1548 != k2x,
+              "Backend editionProgramCacheKey isolates compiled programs per edition");
+
+        // Fail closed on unbundled edition, missing shader, and missing store
+        bool unbundledThrew = false;
+        try {
+            (void)nm::compileGraph(QStringLiteral("search synth\nshaders 1.0.1\nnoise().write(o0)\nrender(o0)"), reg);
+        } catch (const nm::CompilationError& e) {
+            unbundledThrew = (e.code() == QStringLiteral("ERR_UNSUPPORTED_SHADERS_EDITION"));
+        }
+        check(unbundledThrew, "compileGraph fails closed with ERR_UNSUPPORTED_SHADERS_EDITION on unbundled edition");
+
+        nm::EffectRegistry memReg;
+        memReg.registerEffectJson(reg.rawJson(QStringLiteral("synth.noise")));
+        bool memStoreThrew = false;
+        try {
+            (void)nm::compileGraph(QStringLiteral("search synth\nshaders 1\nnoise().write(o0)\nrender(o0)"), memReg);
+        } catch (const nm::CompilationError& e) {
+            memStoreThrew = (e.code() == QStringLiteral("ERR_UNSUPPORTED_SHADERS_EDITION"));
+        }
+        check(memStoreThrew, "compileGraph fails closed when EffectRegistry has no legacy 1.x store (no rolling fallback)");
+
+        QTemporaryDir emptyRoot;
+        nm::Backend isolatedBackend;
+        nm::BackendTestAccess::setDataRoot(isolatedBackend, emptyRoot.path());
+        bool missingStoreThrew = false;
+        try {
+            nm::BackendTestAccess::activateGraphEdition(isolatedBackend, g1);
+        } catch (const std::runtime_error& e) {
+            missingStoreThrew = QString::fromUtf8(e.what()).contains(QStringLiteral("ERR_UNSUPPORTED_SHADERS_EDITION"));
+        }
+        check(missingStoreThrew, "Backend fails closed when legacy_1x store is absent");
+
+        nm::BackendTestAccess::activateGraphEdition(backend, g1);
+        nm::Pass missingPass = landscapePass;
+        missingPass.progName = QStringLiteral("doesNotExist");
+        bool missingShaderThrew = false;
+        try {
+            (void)nm::BackendTestAccess::loadEffectSource(backend, missingPass);
+        } catch (const std::runtime_error& e) {
+            missingShaderThrew = QString::fromUtf8(e.what()).contains(QStringLiteral("ERR_MISSING_LEGACY_SHADER"));
+        }
+        check(missingShaderThrew, "Backend::loadEffectSource fails closed with ERR_MISSING_LEGACY_SHADER");
     }
 
     const QJsonObject plainAst = nm::parse(nm::lex(QStringLiteral("search synth\nnoise().write(o0)\nrender(o0)")));
@@ -312,6 +512,28 @@ void testElementIdAndCooperatingGroups(nm::EffectRegistry& reg) {
     }
     check(readerFieldTex == QStringLiteral("global_field_id_owner1@synth.coopOwner"),
           "cooperatingGroups shares global texture under owner's _id state key");
+
+    // Legacy points/render cooperatingGroups derivation on bundled catalog:
+    // shares global_xyz/vel/rgba across instances while isolating private global_flow_base_color / global_points_trail.
+    const QJsonObject multiFlowVal = compileValidate(
+        QStringLiteral("search synth, points, render\n"
+                       "noise().write(o1)\n"
+                       "noise().pointsEmit().flow(heightTex: read(o1)).flow(heightTex: read(o1)).pointsRender().pointsRender().write(o0)\n"
+                       "render(o0)"),
+        reg);
+    const nm::ExpandResult multiFlowExp = nm::expand(multiFlowVal, reg);
+    check(multiFlowExp.errors.isEmpty(), "multi-instance legacy flow/pointsRender chain expands cleanly");
+    int xyzSpecs = 0;
+    int flowBaseSpecs = 0;
+    int trailSpecs = 0;
+    for (auto it = multiFlowExp.textureSpecs.constBegin(); it != multiFlowExp.textureSpecs.constEnd(); ++it) {
+        if (it.key().startsWith(QStringLiteral("global_xyz_"))) ++xyzSpecs;
+        if (it.key().startsWith(QStringLiteral("global_flow_base_color_"))) ++flowBaseSpecs;
+        if (it.key().startsWith(QStringLiteral("global_points_trail_"))) ++trailSpecs;
+    }
+    check(xyzSpecs == 1, "legacy particles cooperatingGroup shares one global_xyz across chain");
+    check(flowBaseSpecs == 2, "two flow() instances isolate distinct global_flow_base_color textures");
+    check(trailSpecs == 2, "two pointsRender() instances isolate distinct global_points_trail textures");
 }
 
 void testInlineStartersAndParticleForwarding() {
@@ -494,22 +716,54 @@ void testPortableAdmission() {
     })").object();
     check(!nm::validateEffectDefinition(badVerFloat).empty(), "non-integer version rejected by validator");
 
-    nm::EffectRegistry reg;
-    bool threwBadFmt = false;
-    try {
-        reg.registerEffectJson(QJsonDocument(badFormat).toJson(QJsonDocument::Compact));
-    } catch (const std::runtime_error&) {
-        threwBadFmt = true;
-    }
-    check(threwBadFmt, "registerEffectJson throws fail-closed on wrong format");
+    const QJsonObject badVer1 = QJsonDocument::fromJson(R"({
+        "format": "noisemaker-portable-effect",
+        "version": 1,
+        "name": "BadV1",
+        "namespace": "synth",
+        "func": "badV1",
+        "globals": {},
+        "passes": [{ "name": "main", "program": "main", "inputs": {}, "outputs": { "fragColor": "outputTex" } }]
+    })").object();
+    check(!nm::validateEffectDefinition(badVer1).empty(), "Portable Effect v1 rejected by validator");
 
-    bool threwBadVer = false;
-    try {
-        reg.registerEffectJson(QJsonDocument(badVerFloat).toJson(QJsonDocument::Compact));
-    } catch (const std::runtime_error&) {
-        threwBadVer = true;
+    const QJsonObject badVer3 = QJsonDocument::fromJson(R"({
+        "format": "noisemaker-portable-effect",
+        "version": 3,
+        "name": "BadV3",
+        "namespace": "synth",
+        "func": "badV3",
+        "globals": {},
+        "passes": [{ "name": "main", "program": "main", "inputs": {}, "outputs": { "fragColor": "outputTex" } }]
+    })").object();
+    check(!nm::validateEffectDefinition(badVer3).empty(), "Portable Effect v3 rejected by validator");
+
+    // Legacy definition without `format` remains accepted even when it carries `version`
+    const QJsonObject legacyWithVersion = QJsonDocument::fromJson(R"({
+        "version": 1,
+        "name": "LegacyVer",
+        "namespace": "synth",
+        "func": "legacyVer",
+        "globals": {},
+        "passes": [{ "name": "main", "program": "main", "inputs": {}, "outputs": { "fragColor": "outputTex" } }]
+    })").object();
+    check(nm::validateEffectDefinition(legacyWithVersion).empty(),
+          "legacy definition without format is accepted even with version:1");
+
+    nm::EffectRegistry reg;
+    reg.registerEffectJson(QJsonDocument(legacyWithVersion).toJson(QJsonDocument::Compact));
+    check(reg.hasEffect(QStringLiteral("synth.legacyVer")),
+          "registerEffectJson registers legacy definition without format even with version:1");
+
+    for (const QJsonObject& bad : {badFormat, badVerFloat, badVer1, badVer3}) {
+        bool threw = false;
+        try {
+            reg.registerEffectJson(QJsonDocument(bad).toJson(QJsonDocument::Compact));
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "registerEffectJson throws fail-closed on unsupported Portable format or version != 2");
     }
-    check(threwBadVer, "registerEffectJson throws fail-closed on non-integer version");
 }
 
 void testEmitterStateSizePreservation(nm::EffectRegistry& reg) {
@@ -597,7 +851,7 @@ void testKeyedExternalTextures(nm::EffectRegistry& reg) {
     check(!nm::isStateSurface(QStringLiteral("o0_id_a@render.pointsEmit")),
           "isStateSurface does not match non-particle _id_ surface");
 
-    // F11 uniformSpecs.type == "int" on 2.x (omitted under shaders 1) and automation int coercion.
+    // Discrete-int uniformSpecs and automation coercion in 2.x vs shaders 1* editions.
     const nm::Graph gNoise = nm::compileGraph(QStringLiteral("search synth\nnoise(seed: 1).write(o0)\nrender(o0)\n"), reg);
     check(!gNoise.passes.isEmpty()
               && gNoise.passes[0].uniformSpecs.value(QStringLiteral("seed")).toObject()
@@ -605,9 +859,27 @@ void testKeyedExternalTextures(nm::EffectRegistry& reg) {
           "2.x uniformSpecs emits type:\"int\" for int globals");
     const nm::Graph gNoise1x = nm::compileGraph(QStringLiteral("search synth\nshaders 1\nnoise(seed: 1).write(o0)\nrender(o0)\n"), reg);
     check(!gNoise1x.passes.isEmpty()
-              && !gNoise1x.passes[0].uniformSpecs.value(QStringLiteral("seed")).toObject()
-                      .contains(QStringLiteral("type")),
-          "shaders 1 omits type on non-choice uniformSpecs");
+              && gNoise1x.passes[0].uniformSpecs.value(QStringLiteral("seed")).toObject()
+                     .value(QStringLiteral("type")).toString() == QStringLiteral("int"),
+          "shaders 1 uniformSpecs retains type:\"int\" for int globals");
+
+    // Conditional choice selectors (e.g. pointsBillboardRender blendMode) carry legacyRound:true in BOTH editions.
+    const auto hasLegacyRound = [](const nm::Graph& g, const QString& uniformName) {
+        for (const auto& p : g.passes) {
+            if (p.uniformSpecs.value(uniformName).toObject().value(QStringLiteral("legacyRound")).toBool(false)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const nm::Graph gBb2x = nm::compileGraph(
+        QStringLiteral("search synth, render\nnoise().pointsEmit().pointsBillboardRender().write(o0)\nrender(o0)\n"), reg);
+    const nm::Graph gBb1x = nm::compileGraph(
+        QStringLiteral("search synth, render\nshaders 1\nnoise().pointsEmit().pointsBillboardRender().write(o0)\nrender(o0)\n"), reg);
+    check(hasLegacyRound(gBb2x, QStringLiteral("blendMode")),
+          "2.x sets legacyRound:true on conditional choice selector uniformSpecs");
+    check(hasLegacyRound(gBb1x, QStringLiteral("blendMode")),
+          "shaders 1 sets legacyRound:true on conditional choice selector uniformSpecs");
 
     nm::Backend backend;
     const QJsonObject osc{
@@ -623,10 +895,29 @@ void testKeyedExternalTextures(nm::EffectRegistry& reg) {
         {QStringLiteral("min"), -5},
         {QStringLiteral("max"), 5},
     };
-    check(backend.resolveUniformValue(osc, 0.25, intSpec).toDouble() == -2.0,
-          "Backend::resolveUniformValue rounds -2.5 to -2 for int uniformSpec");
-    check(backend.resolveUniformValue(osc, 0.75, intSpec).toDouble() == 3.0,
-          "Backend::resolveUniformValue rounds 2.5 to 3 for int uniformSpec");
+    check(backend.resolveUniformValue(osc, 0.25, intSpec, false).toDouble() == -2.0,
+          "2.x resolveUniformValue rounds -2.5 to -2 for int uniformSpec");
+    check(backend.resolveUniformValue(osc, 0.75, intSpec, false).toDouble() == 3.0,
+          "2.x resolveUniformValue rounds 2.5 to 3 for int uniformSpec");
+    check(backend.resolveUniformValue(osc, 0.75, intSpec, true).toDouble() == 2.5,
+          "1.x resolveUniformValue preserves unrounded float 2.5 for non-legacyRound int (truncated at upload)");
+    QJsonObject legacyRoundSpec = intSpec;
+    legacyRoundSpec.insert(QStringLiteral("legacyRound"), true);
+    check(backend.resolveUniformValue(osc, 0.75, legacyRoundSpec, true).toDouble() == 3.0,
+          "1.x resolveUniformValue rounds legacyRound:true int selector 2.5 -> 3");
+
+    const QJsonObject hugeIntSpec{
+        {QStringLiteral("type"), QStringLiteral("int")},
+        {QStringLiteral("min"), 0},
+        {QStringLiteral("max"), 20000000},
+    };
+    bool threwRange = false;
+    try {
+        (void)backend.resolveUniformValue(osc, 0.9, hugeIntSpec, false);
+    } catch (const std::range_error&) {
+        threwRange = true;
+    }
+    check(threwRange, "2.x resolveUniformValue throws std::range_error when automated int exceeds |x| < 2^24");
 }
 
 } // namespace

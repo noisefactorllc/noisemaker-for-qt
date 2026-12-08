@@ -6,6 +6,7 @@
 #include "parameters.h"
 #include "../compiler/discrete_int.h"
 #include "../compiler/effect_registry.h"
+#include "../compiler/legacy_1x_store.h"
 #include "pingpong.h"
 #include "shader_assembly.h"
 
@@ -1278,13 +1279,23 @@ void Backend::uploadMidiNoteGrid() {
 }
 
 QJsonValue Backend::resolveUniformValue(const QJsonValue& value, double normalizedTime,
-                                        const QJsonObject& paramSpec) const {
+                                        const QJsonObject& paramSpec,
+                                        std::optional<bool> legacy1xOverride) const {
     if (!isAutomationValue(value)) return value;
     const double resolved = AutomationEvaluator(m_midiState, m_audioState).evaluate(value.toObject(), normalizedTime, paramSpec);
     if (paramSpec.value(QStringLiteral("type")).toString() == QStringLiteral("int")) {
+        const bool legacy1x = legacy1xOverride.value_or(m_currentLegacy1x);
+        if (legacy1x) {
+            return paramSpec.value(QStringLiteral("legacyRound")).toBool(false)
+                ? nm::discrete::jsMathRound(resolved)
+                : resolved;
+        }
         const auto coerced = nm::discrete::coerce(
             resolved, paramSpec.value(QStringLiteral("min")), paramSpec.value(QStringLiteral("max")));
-        return coerced.ok ? coerced.value : nm::discrete::jsMathRound(resolved);
+        if (!coerced.ok) {
+            throw std::range_error(coerced.error.toStdString());
+        }
+        return coerced.value;
     }
     return resolved;
 }
@@ -1296,18 +1307,37 @@ QJsonObject Backend::getAudioInputRequirements(const Graph& graph) const {
         {QStringLiteral("selected"), QJsonArray{}},
     };
     const QString dataRoot = m_dataRoot.isEmpty() ? QStringLiteral("qt/noisemaker") : m_dataRoot;
+    std::shared_ptr<Legacy1xStore> legacyStore;
+    QString legacyEdition;
+    if (graph.isLegacy1x()) {
+        const QString requested = !graph.shadersEdition.isEmpty() ? graph.shadersEdition : graph.shaders;
+        legacyStore = Legacy1xStore::cachedFor(dataRoot);
+        if (!legacyStore) {
+            throw std::runtime_error(
+                QStringLiteral("ERR_UNSUPPORTED_SHADERS_EDITION: legacy 1.x store is unavailable under '%1' for shaders %2")
+                    .arg(dataRoot, requested)
+                    .toStdString());
+        }
+        legacyEdition = legacyStore->resolveEdition(requested);
+    }
     QMap<QString, int> selectedKeys;
     for (const Pass& pass : graph.passes) {
         if (!pass.effectNamespace.isEmpty() && !pass.func.isEmpty()) {
-            QFile file(QStringLiteral("%1/effects/%2/%3.json").arg(dataRoot, pass.effectNamespace, pass.func));
-            if (file.open(QIODevice::ReadOnly)) {
-                const QJsonDocument document = QJsonDocument::fromJson(file.readAll());
-                if (document.isObject()) {
-                    for (const QJsonValue& tag : document.object().value(QStringLiteral("tags")).toArray()) {
-                        if (tag.toString() == QStringLiteral("audio")) {
-                            result.insert(QStringLiteral("needsLegacy"), true);
-                            break;
-                        }
+            QJsonObject effectObj;
+            if (legacyStore) {
+                effectObj = legacyStore->effectDefinition(legacyEdition, pass.effectNamespace, pass.func);
+            } else {
+                QFile file(QStringLiteral("%1/effects/%2/%3.json").arg(dataRoot, pass.effectNamespace, pass.func));
+                if (file.open(QIODevice::ReadOnly)) {
+                    const QJsonDocument document = QJsonDocument::fromJson(file.readAll());
+                    if (document.isObject()) effectObj = document.object();
+                }
+            }
+            if (!effectObj.isEmpty()) {
+                for (const QJsonValue& tag : effectObj.value(QStringLiteral("tags")).toArray()) {
+                    if (tag.toString() == QStringLiteral("audio")) {
+                        result.insert(QStringLiteral("needsLegacy"), true);
+                        break;
                     }
                 }
             }
@@ -1418,6 +1448,9 @@ Backend::~Backend() {
 void Backend::setup(QOpenGLContext* context, const QString& dataRoot, QSize size) {
     m_dataRoot = dataRoot;
     m_size = size;
+    m_sharedShaderSources = loadSharedShaderSources(m_dataRoot);
+    m_legacy1xStore.reset();
+    m_effectDefinitionCache.clear();
 
     if (context) {
         m_context = context;
@@ -1635,7 +1668,46 @@ void Backend::createEmptyVao() {
     m_gl->glGenVertexArrays(1, &m_emptyVao);
 }
 
+void Backend::activateGraphEdition(const Graph& graph) {
+    if (!graph.isLegacy1x()) {
+        m_currentShaders.clear();
+        m_currentShadersEdition.clear();
+        m_currentLegacy1x = false;
+        return;
+    }
+    const QString requested = !graph.shadersEdition.isEmpty() ? graph.shadersEdition : graph.shaders;
+    const QString cleanRoot = QDir::cleanPath(QDir(m_dataRoot).absolutePath());
+    if (!m_legacy1xStore || m_legacy1xStore->dataRoot() != cleanRoot) {
+        m_legacy1xStore = Legacy1xStore::cachedFor(m_dataRoot);
+    }
+    if (!m_legacy1xStore) {
+        throw std::runtime_error(
+            QStringLiteral("ERR_UNSUPPORTED_SHADERS_EDITION: legacy 1.x store is unavailable under '%1' for shaders %2")
+                .arg(m_dataRoot, requested)
+                .toStdString());
+    }
+    const QString canonical = m_legacy1xStore->resolveEdition(requested);
+    m_currentShaders = graph.shaders.isEmpty() ? canonical : graph.shaders;
+    m_currentShadersEdition = canonical;
+    m_currentLegacy1x = true;
+}
+
+QString Backend::editionProgramCacheKey(const Pass& pass) const {
+    const QString edition = m_currentLegacy1x ? m_currentShadersEdition : QStringLiteral("2.x");
+    return edition + QLatin1Char('|') + programCacheKey(pass);
+}
+
 QByteArray Backend::loadEffectSource(const Pass& pass) const {
+    if (m_currentLegacy1x) {
+        if (!m_legacy1xStore) {
+            throw std::runtime_error(
+                QStringLiteral("ERR_UNSUPPORTED_SHADERS_EDITION: legacy 1.x store is unavailable for shaders %1")
+                    .arg(m_currentShadersEdition)
+                    .toStdString());
+        }
+        return m_legacy1xStore->shaderSource(
+            m_currentShadersEdition, pass.effectNamespace, pass.func, pass.progName + QStringLiteral(".frag"));
+    }
     const QString path = QStringLiteral("%1/shaders/effects/%2/%3/%4.frag")
         .arg(m_dataRoot, pass.effectNamespace, pass.func, pass.progName);
     QFile file(path);
@@ -1647,6 +1719,16 @@ QByteArray Backend::loadEffectSource(const Pass& pass) const {
 }
 
 QByteArray Backend::loadVertexSource(const Pass& pass) const {
+    if (m_currentLegacy1x) {
+        if (!m_legacy1xStore) {
+            throw std::runtime_error(
+                QStringLiteral("ERR_UNSUPPORTED_SHADERS_EDITION: legacy 1.x store is unavailable for shaders %1")
+                    .arg(m_currentShadersEdition)
+                    .toStdString());
+        }
+        return m_legacy1xStore->shaderSource(
+            m_currentShadersEdition, pass.effectNamespace, pass.func, pass.progName + QStringLiteral(".vert"));
+    }
     // Agent deposit passes carry a custom vertex stage (stage-named pair,
     // T2 fix): shaders/effects/<ns>/<func>/<prog>.vert, alongside the
     // <prog>.frag every pass has. Godot's `_load_vertex` is the structural
@@ -1667,13 +1749,22 @@ QByteArray Backend::loadVertexSource(const Pass& pass) const {
 // and link succeeded (programFor()), so the accepted programs of the
 // running graph stay in place and the next frames keep rendering them.
 void Backend::preparePrograms(const Graph& graph) {
+    const QString prevShaders = m_currentShaders;
+    const QString prevEdition = m_currentShadersEdition;
+    const bool prevLegacy = m_currentLegacy1x;
+    const auto restoreEdition = qScopeGuard([this, prevShaders, prevEdition, prevLegacy] {
+        m_currentShaders = prevShaders;
+        m_currentShadersEdition = prevEdition;
+        m_currentLegacy1x = prevLegacy;
+    });
+    activateGraphEdition(graph);
     for (const Pass& pass : graph.passes) {
         programFor(pass);
     }
 }
 
 const Backend::CompiledProgram& Backend::programFor(const Pass& pass) {
-    const QString key = programCacheKey(pass);
+    const QString key = editionProgramCacheKey(pass);
     auto cached = m_programs.find(key);
     if (cached != m_programs.end()) {
         return cached.value();
@@ -1693,13 +1784,15 @@ const Backend::CompiledProgram& Backend::programFor(const Pass& pass) {
     const bool needsPolyfill = !isBlit(pass) && shaderNeedsPackHalfPolyfill(QString::fromUtf8(fragRaw));
     const bool vertNeedsPolyfill = usesVertexStage && shaderNeedsPackHalfPolyfill(QString::fromUtf8(vertRaw));
 
-    const QByteArray fragAssembled = assembleShader(QString::fromUtf8(fragRaw), pass.defines, needsPolyfill);
+    const QMap<QString, QString> emptyShared;
+    const QMap<QString, QString>& sharedMap = m_currentLegacy1x ? emptyShared : m_sharedShaderSources;
+    const QByteArray fragAssembled = assembleShader(QString::fromUtf8(fragRaw), pass.defines, needsPolyfill, sharedMap);
     // godot `_load_vertex`/`_inject_after_version`: the SAME defines block
     // as the fragment shader is injected into an agent pass's vertex
     // shader too (harmless no-op for a vertex shader with no matching
     // #ifdef, and future-proofs a define-gated vertex shader).
     const QByteArray vertAssembled =
-        assembleShader(QString::fromUtf8(vertRaw), usesVertexStage ? pass.defines : QJsonObject(), vertNeedsPolyfill);
+        assembleShader(QString::fromUtf8(vertRaw), usesVertexStage ? pass.defines : QJsonObject(), vertNeedsPolyfill, sharedMap);
 
     GLuint vertShader = m_gl->glCreateShader(GL_VERTEX_SHADER);
     {
@@ -1881,7 +1974,7 @@ QJsonObject Backend::engineUniforms() const {
     return globals;
 }
 
-void Backend::setUniformValue(int location, unsigned int glType, const QJsonValue& value) {
+void Backend::setUniformValue(int location, unsigned int glType, const QJsonValue& value, bool roundInt) {
     // WebGL2 converts an object argument with ToNumber: gl.uniform1f and the
     // float-vector uniform*fv calls bind NaN, gl.uniform1i binds 0. The only
     // objects left here are function values without a host control.
@@ -1909,8 +2002,13 @@ void Backend::setUniformValue(int location, unsigned int glType, const QJsonValu
         if (value.isBool()) {
             iv = value.toBool() ? 1 : 0;
         } else if (value.isDouble()) {
-            const double rounded = nm::discrete::jsMathRound(value.toDouble());
-            if (std::isfinite(rounded)) iv = static_cast<int>(rounded);
+            const double raw = value.toDouble();
+            if (roundInt) {
+                const double rounded = nm::discrete::jsMathRound(raw);
+                if (std::isfinite(rounded)) iv = static_cast<int>(rounded);
+            } else if (std::isfinite(raw)) {
+                iv = static_cast<int>(raw);
+            }
         }
         m_gl->glUniform1i(location, iv);
         break;
@@ -1992,7 +2090,8 @@ void Backend::bindUniforms(const CompiledProgram& program, const Pass& pass) {
         }
         const QJsonObject paramSpec = pass.uniformSpecs.value(it.key()).toObject();
         const QJsonValue value = resolveUniformValue(it.value(), m_time, paramSpec);
-        setUniformValue(program.uniformLocations.value(it.key()), program.uniformTypes.value(it.key()), value);
+        const bool roundInt = !m_currentLegacy1x || paramSpec.value(QStringLiteral("legacyRound")).toBool(false);
+        setUniformValue(program.uniformLocations.value(it.key()), program.uniformTypes.value(it.key()), value, roundInt);
     }
     for (auto it = globals.begin(); it != globals.end(); ++it) {
         if (pass.uniforms.contains(it.key())) {
@@ -2001,20 +2100,27 @@ void Backend::bindUniforms(const CompiledProgram& program, const Pass& pass) {
         if (!program.uniformLocations.contains(it.key())) {
             continue;
         }
-        setUniformValue(program.uniformLocations.value(it.key()), program.uniformTypes.value(it.key()), it.value());
+        setUniformValue(program.uniformLocations.value(it.key()), program.uniformTypes.value(it.key()), it.value(), !m_currentLegacy1x);
     }
 }
 
-// The effect definition JSON of `ns/func`, read once per Backend.
+// The effect definition JSON of `ns/func`, read once per Backend per edition.
 const QJsonObject& Backend::effectDefinition(const QString& ns, const QString& func) {
-    const QString key = ns + QLatin1Char('/') + func;
+    const QString edition = m_currentLegacy1x ? m_currentShadersEdition : QStringLiteral("2.x");
+    const QString key = edition + QLatin1Char('|') + ns + QLatin1Char('/') + func;
     auto cached = m_effectDefinitionCache.find(key);
     if (cached == m_effectDefinitionCache.end()) {
         QJsonObject definition;
-        QFile file(QStringLiteral("%1/effects/%2/%3.json").arg(m_dataRoot, ns, func));
-        if (file.open(QIODevice::ReadOnly)) {
-            const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
-            if (doc.isObject()) definition = doc.object();
+        if (m_currentLegacy1x) {
+            if (m_legacy1xStore) {
+                definition = m_legacy1xStore->effectDefinition(m_currentShadersEdition, ns, func);
+            }
+        } else {
+            QFile file(QStringLiteral("%1/effects/%2/%3.json").arg(m_dataRoot, ns, func));
+            if (file.open(QIODevice::ReadOnly)) {
+                const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+                if (doc.isObject()) definition = doc.object();
+            }
         }
         cached = m_effectDefinitionCache.insert(key, definition);
     }
@@ -2687,6 +2793,16 @@ void Backend::renderInternal(
     const Graph& graph,
     double t,
     std::optional<double> presentationTimestamp) {
+    const QString prevShaders = m_currentShaders;
+    const QString prevEdition = m_currentShadersEdition;
+    const bool prevLegacy = m_currentLegacy1x;
+    const auto restoreEdition = qScopeGuard([this, prevShaders, prevEdition, prevLegacy] {
+        m_currentShaders = prevShaders;
+        m_currentShadersEdition = prevEdition;
+        m_currentLegacy1x = prevLegacy;
+    });
+    activateGraphEdition(graph);
+
     AsyncOverlays& overlays = asyncOverlays();
     overlays.beginRender();
     const auto renderEnd = qScopeGuard([&overlays] { overlays.endRender(); });

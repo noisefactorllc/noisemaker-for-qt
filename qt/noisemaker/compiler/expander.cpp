@@ -380,43 +380,127 @@ private:
         return QStringLiteral("id_") + id + QLatin1Char('@') + op;
     }
 
+    static QJsonArray cooperatingGroupsForEffect(const QJsonObject& effectDef) {
+        const QJsonValue groupsVal = effectDef.value(QStringLiteral("cooperatingGroups"));
+        if (groupsVal.isArray()) return groupsVal.toArray();
+        // Legacy definitions predating 2.x metadata fields (`tiling`, `loopLevel`, `format`)
+        // in `points` / `render` namespaces derive built-in cooperating groups matching the
+        // reference (`particles` for global_xyz/vel/rgba only, `loop` for global_accum,
+        // `mesh` for global_mesh[0-7]_(positions|normals)).
+        if (effectDef.contains(QStringLiteral("tiling")) || effectDef.contains(QStringLiteral("loopLevel"))
+            || effectDef.contains(QStringLiteral("format"))) {
+            return QJsonArray();
+        }
+        const QString ns = effectDef.value(QStringLiteral("namespace")).toString();
+        if (ns != QStringLiteral("points") && ns != QStringLiteral("render")) return QJsonArray();
+
+        static const QSet<QString> kLegacyParticleGlobals = {
+            QStringLiteral("global_xyz"),
+            QStringLiteral("global_vel"),
+            QStringLiteral("global_rgba"),
+        };
+        static const QRegularExpression kLegacyMeshGlobalRe(
+            QStringLiteral("^global_mesh[0-7]_(?:positions|normals)$"));
+
+        QJsonObject particleRes;
+        QJsonObject loopRes;
+        QJsonObject meshRes;
+        bool writesParticles = false;
+        bool writesLoop = false;
+        bool writesMesh = false;
+
+        auto markAccess = [](QJsonObject& res, const QString& name, const QString& mode) {
+            const QString prev = res.value(name).toString();
+            if (prev.isEmpty()) {
+                res.insert(name, mode);
+            } else if (prev != mode) {
+                res.insert(name, QStringLiteral("read-write"));
+            }
+        };
+
+        auto visitName = [&](const QString& name, const QString& mode) {
+            if (!name.startsWith(QStringLiteral("global_"))) return;
+            if (kLegacyParticleGlobals.contains(name)) {
+                markAccess(particleRes, name, mode);
+                if (mode != QStringLiteral("read")) writesParticles = true;
+            } else if (name == QStringLiteral("global_accum")) {
+                markAccess(loopRes, name, mode);
+                if (mode != QStringLiteral("read")) writesLoop = true;
+            } else if (kLegacyMeshGlobalRe.match(name).hasMatch()) {
+                markAccess(meshRes, name, mode);
+                if (mode != QStringLiteral("read")) writesMesh = true;
+            }
+        };
+
+        const QJsonObject textures = effectDef.value(QStringLiteral("textures")).toObject();
+        for (auto it = textures.constBegin(); it != textures.constEnd(); ++it) {
+            visitName(it.key(), QStringLiteral("write"));
+        }
+        for (const char* declKey : {"outputXyz", "outputVel", "outputRgba", "outputTex", "outputGeo"}) {
+            const QJsonValue v = effectDef.value(QLatin1String(declKey));
+            if (v.isString()) visitName(v.toString(), QStringLiteral("write"));
+        }
+        for (const QJsonValue& pv : effectDef.value(QStringLiteral("passes")).toArray()) {
+            const QJsonObject pass = pv.toObject();
+            const QJsonObject ins = pass.value(QStringLiteral("inputs")).toObject();
+            for (auto it = ins.constBegin(); it != ins.constEnd(); ++it) {
+                if (it.value().isString()) visitName(it.value().toString(), QStringLiteral("read"));
+            }
+            const QJsonObject outs = pass.value(QStringLiteral("outputs")).toObject();
+            for (auto it = outs.constBegin(); it != outs.constEnd(); ++it) {
+                if (it.value().isString()) visitName(it.value().toString(), QStringLiteral("write"));
+            }
+        }
+
+        QJsonArray derived;
+        const bool isOwnerParticles = !textures.isEmpty() && (textures.contains(QStringLiteral("global_xyz"))
+            || textures.contains(QStringLiteral("global_vel")) || textures.contains(QStringLiteral("global_rgba")));
+        if (!particleRes.isEmpty()) {
+            const QString role = isOwnerParticles ? QStringLiteral("owner")
+                                                  : (writesParticles ? QStringLiteral("reader-writer") : QStringLiteral("reader"));
+            derived.append(QJsonObject{
+                {QStringLiteral("group"), QStringLiteral("particles")},
+                {QStringLiteral("role"), role},
+                {QStringLiteral("resources"), particleRes},
+            });
+        }
+        if (!loopRes.isEmpty()) {
+            const bool isOwnerLoop = textures.contains(QStringLiteral("global_accum"));
+            const QString role = isOwnerLoop ? QStringLiteral("owner")
+                                             : (writesLoop ? QStringLiteral("reader-writer") : QStringLiteral("reader"));
+            derived.append(QJsonObject{
+                {QStringLiteral("group"), QStringLiteral("loop")},
+                {QStringLiteral("role"), role},
+                {QStringLiteral("resources"), loopRes},
+            });
+        }
+        if (!meshRes.isEmpty()) {
+            const bool isOwnerMesh = effectDef.contains(QStringLiteral("externalMesh")) || !textures.isEmpty();
+            const QString role = isOwnerMesh ? QStringLiteral("owner")
+                                             : (writesMesh ? QStringLiteral("reader-writer") : QStringLiteral("reader"));
+            derived.append(QJsonObject{
+                {QStringLiteral("group"), QStringLiteral("mesh")},
+                {QStringLiteral("role"), role},
+                {QStringLiteral("resources"), meshRes},
+            });
+        }
+        return derived;
+    }
+
     static std::optional<CoopResourceInfo> findCooperatingGroupResource(const QJsonObject& effectDef,
                                                                         const QString& texName) {
-        const QJsonValue groupsVal = effectDef.value(QStringLiteral("cooperatingGroups"));
-        if (groupsVal.isArray()) {
-            for (const QJsonValue& gv : groupsVal.toArray()) {
-                if (!gv.isObject()) continue;
-                const QJsonObject entry = gv.toObject();
-                const QJsonObject resources = entry.value(QStringLiteral("resources")).toObject();
-                if (resources.contains(texName)) {
-                    return CoopResourceInfo{
-                        entry.value(QStringLiteral("group")).toString(),
-                        entry.value(QStringLiteral("role")).toString(),
-                        resources.value(texName).toString(),
-                    };
-                }
+        const QJsonArray groups = cooperatingGroupsForEffect(effectDef);
+        for (const QJsonValue& gv : groups) {
+            if (!gv.isObject()) continue;
+            const QJsonObject entry = gv.toObject();
+            const QJsonObject resources = entry.value(QStringLiteral("resources")).toObject();
+            if (resources.contains(texName)) {
+                return CoopResourceInfo{
+                    entry.value(QStringLiteral("group")).toString(),
+                    entry.value(QStringLiteral("role")).toString(),
+                    resources.value(texName).toString(),
+                };
             }
-            return std::nullopt;
-        }
-        // Built-in cooperating groups for legacy JSON definitions predating explicit
-        // `cooperatingGroups` declarations (loop accumulator & mesh buffers only).
-        const QString ns = effectDef.value(QStringLiteral("namespace")).toString();
-        const QString func = effectDef.value(QStringLiteral("func")).toString();
-        if (ns == QStringLiteral("render") && func == QStringLiteral("loopBegin")
-            && texName == QStringLiteral("global_accum")) {
-            return CoopResourceInfo{QStringLiteral("loop"), QStringLiteral("owner"), QStringLiteral("read-write")};
-        }
-        if (ns == QStringLiteral("render") && func == QStringLiteral("loopEnd")
-            && texName == QStringLiteral("global_accum")) {
-            return CoopResourceInfo{QStringLiteral("loop"), QStringLiteral("reader-writer"), QStringLiteral("read-write")};
-        }
-        if (ns == QStringLiteral("render") && func == QStringLiteral("meshLoader")
-            && texName.startsWith(QStringLiteral("global_mesh"))) {
-            return CoopResourceInfo{QStringLiteral("mesh"), QStringLiteral("owner"), QStringLiteral("write")};
-        }
-        if (ns == QStringLiteral("render") && func == QStringLiteral("meshRender")
-            && texName.startsWith(QStringLiteral("global_mesh"))) {
-            return CoopResourceInfo{QStringLiteral("mesh"), QStringLiteral("reader"), QStringLiteral("read")};
         }
         return std::nullopt;
     }
@@ -435,13 +519,13 @@ private:
             const QString op = step.value(QStringLiteral("op")).toString();
             if (!registry_.hasEffect(op)) continue;
             const QJsonObject effectDef = registry_.getEffect(op);
-            const QJsonValue cgVal = effectDef.value(QStringLiteral("cooperatingGroups"));
-            if (!cgVal.isArray()) continue;
+            const QJsonArray cgArr = cooperatingGroupsForEffect(effectDef);
+            if (cgArr.isEmpty()) continue;
             const QJsonValue idVal = sArgs.value(QStringLiteral("_id"));
             const bool validId = idVal.isString() && !idVal.toString().isEmpty()
                 && !step.value(QStringLiteral("idDuplicate")).toBool(false);
             const QString stateKey = validId ? elementStateKey(idVal.toString(), op) : QString();
-            for (const QJsonValue& ev : cgVal.toArray()) {
+            for (const QJsonValue& ev : cgArr) {
                 if (!ev.isObject()) continue;
                 const QJsonObject entry = ev.toObject();
                 const QString group = entry.value(QStringLiteral("group")).toString();
@@ -727,10 +811,20 @@ private:
         if (!currentInputRgba_.isEmpty()) textureMap_.insert(nodeId + QStringLiteral("_outRgba"), currentInputRgba_);
     }
 
+    bool isSharedParticleTex(const QJsonObject& effectDef, const QString& texName) const {
+        if (legacy1x_) {
+            static const QRegularExpression re(QStringLiteral("^global_(xyz|vel|rgba|points_trail|life_data|[a-z]+_base_color)$"));
+            return re.match(texName).hasMatch();
+        }
+        const auto coop = findCooperatingGroupResource(effectDef, texName);
+        return coop.has_value() && coop->group == QStringLiteral("particles");
+    }
+
     QString scopeParticleTex(const QString& texName) const {
         if (currentParticlePipelineId_.isEmpty()) return texName;
-        static const QRegularExpression re(QStringLiteral("^global_(xyz|vel|rgba|points_trail|life_data|[a-z]+_base_color)$"));
-        if (re.match(texName).hasMatch()) return texName + QLatin1Char('_') + currentParticlePipelineId_;
+        if (isSharedParticleTex(currentEffectDef_, texName)) {
+            return texName + QLatin1Char('_') + currentParticlePipelineId_;
+        }
         return texName;
     }
 
@@ -1193,11 +1287,10 @@ private:
 
     void collectTextures2d(const QJsonObject& effectDef, const QString& nodeId, QMap<QString, QString>& scopedParamMap) {
         const QJsonObject textures = effectDef.value(QStringLiteral("textures")).toObject();
-        static const QRegularExpression particleRe(QStringLiteral("^global_(xyz|vel|rgba|points_trail|life_data|[a-z]+_base_color)$"));
         for (auto it = textures.constBegin(); it != textures.constEnd(); ++it) {
             const QString texName = it.key();
             const QJsonObject spec = it.value().toObject();
-            const bool isParticleTex = particleRe.match(texName).hasMatch();
+            const bool isParticleTex = isSharedParticleTex(effectDef, texName);
             const bool shouldScopeAsParticle = isParticleTex && !currentParticlePipelineId_.isEmpty();
             const bool shouldScopeAsChain = texName.startsWith(QStringLiteral("global_")) && !isParticleTex;
 
@@ -1584,7 +1677,7 @@ private:
                 const bool hasChoices = def.value(QStringLiteral("choices")).isObject();
                 if ((type == QStringLiteral("float") || type == QStringLiteral("int")) && !hasChoices) {
                     QJsonObject range;
-                    if (!legacy1x_) range.insert(QStringLiteral("type"), type);
+                    range.insert(QStringLiteral("type"), type);
                     const QJsonValue minVal = def.value(QStringLiteral("min"));
                     const QJsonValue maxVal = def.value(QStringLiteral("max"));
                     range.insert(QStringLiteral("min"), minVal.isDouble() ? minVal : QJsonValue(0));
@@ -1593,7 +1686,7 @@ private:
                 } else if (type == QStringLiteral("int") && hasChoices && (!legacy1x_ || conditionalUniforms.contains(uName))) {
                     QJsonObject spec;
                     spec.insert(QStringLiteral("type"), QStringLiteral("int"));
-                    if (!legacy1x_ && conditionalUniforms.contains(uName)) {
+                    if (conditionalUniforms.contains(uName)) {
                         spec.insert(QStringLiteral("legacyRound"), true);
                     }
                     const QJsonValue minVal = def.value(QStringLiteral("min"));

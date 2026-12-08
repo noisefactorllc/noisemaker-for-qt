@@ -1562,14 +1562,16 @@ std::vector<std::string> validateEffectDefinition(const QJsonValue& def) {
     }
 
     // --- Portable Effect envelope (fail-closed) ---
-    if (source.contains(QStringLiteral("format")) || source.contains(QStringLiteral("version"))) {
+    // Only definitions declaring `format` enter the Portable Effect v2 envelope;
+    // legacy definitions without `format` pass regardless of any `version` field.
+    if (source.contains(QStringLiteral("format"))) {
         const QJsonValue fmt = source.value(QStringLiteral("format"));
         if (!fmt.isString() || fmt.toString() != QStringLiteral("noisemaker-portable-effect")) {
             errors.push_back("\"format\" must be \"noisemaker-portable-effect\"");
         }
         const QJsonValue ver = source.value(QStringLiteral("version"));
-        if (!isJsInteger(ver) || (ver.toDouble() != 1.0 && ver.toDouble() != 2.0)) {
-            errors.push_back("\"version\" must be integer 1 or 2");
+        if (!isJsInteger(ver) || ver.toDouble() != 2.0) {
+            errors.push_back("\"version\" must be integer 2");
         }
     }
 

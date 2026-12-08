@@ -4,6 +4,7 @@
 #include <QImage>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QMap>
 #include <QSize>
 #include <QString>
 #include <QStringList>
@@ -30,6 +31,7 @@ namespace nm {
 
 class AsyncOverlays;
 class EffectRegistry;
+class Legacy1xStore;
 
 // Options for Backend::updateTextureFromSource (reference backend
 // updateTextureFromSource `options`). flipY defaults to true, as in the
@@ -169,7 +171,8 @@ public:
     // Non-automation values pass through unchanged; paramSpec {min,max}
     // scales the normalized automation output for its consumer uniform.
     QJsonValue resolveUniformValue(const QJsonValue& value, double normalizedTime,
-                                   const QJsonObject& paramSpec = {}) const;
+                                   const QJsonObject& paramSpec = {},
+                                   std::optional<bool> legacy1xOverride = std::nullopt) const;
 
     // Capture requirements derived recursively from every pass uniform.
     QJsonObject getAudioInputRequirements(const Graph& graph) const;
@@ -397,6 +400,8 @@ private:
     void makeOwnedContextCurrent() const;
     void createFullscreenVao();
     void createEmptyVao();
+    void activateGraphEdition(const Graph& graph);
+    QString editionProgramCacheKey(const Pass& pass) const;
     const CompiledProgram& programFor(const Pass& pass);
     int probeColorBytesPerSample();
     bool applyMrtFormatBudgets(Graph& graph);
@@ -406,7 +411,7 @@ private:
     void bindTextures(const Graph& graph, const CompiledProgram& program, const Pass& pass);
     void bindUniforms(const CompiledProgram& program, const Pass& pass);
     void bindUniformBlock(const CompiledProgram& program, const Pass& pass);
-    void setUniformValue(int location, unsigned int glType, const QJsonValue& value);
+    void setUniformValue(int location, unsigned int glType, const QJsonValue& value, bool roundInt = true);
     QJsonObject engineUniforms() const;
     int resolveRepeatCount(const Pass& pass) const;
     bool shouldSkipPass(const Pass& pass) const;
@@ -461,7 +466,12 @@ private:
 
     PingPongState m_pingpong;                     // cross-frame ping-pong bookkeeping (pingpong.h)
     QJsonObject m_mergedUniforms;                  // this render()'s graph-wide uniform merge
-    QHash<QString, QJsonObject> m_effectDefinitionCache; // "ns/func" -> effect JSON ({} if unreadable)
+    QHash<QString, QJsonObject> m_effectDefinitionCache; // "edition|ns/func" -> effect JSON ({} if unreadable)
+    QString m_currentShaders;
+    QString m_currentShadersEdition;
+    bool m_currentLegacy1x = false;
+    std::shared_ptr<Legacy1xStore> m_legacy1xStore;
+    QMap<QString, QString> m_sharedShaderSources;
     struct ExternalTexture {
         unsigned int handle = 0;
         int width = 0;

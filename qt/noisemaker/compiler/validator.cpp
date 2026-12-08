@@ -2206,14 +2206,39 @@ void Validator::resolveNumericArg(const ParamDef& def, const QJsonValue& node, c
     if (t == NodeKind::Member) {
         const QJsonValue cur = resolveEnum(normalizeMemberPath(node.toObject().value(QStringLiteral("path"))));
         if (cur.isDouble()) {
-            const double v = clampValue(cur.toDouble(), def.minValue, def.maxValue);
-            if (v != cur.toDouble()) {
-                pushDiag(QStringLiteral("S002"), node,
-                          QStringLiteral("Argument out of range for '%1' in %2() (got %3, clamped to %4)")
-                              .arg(def.name, call.value(QStringLiteral("name")).toString(), js::numberToString(cur.toDouble()),
-                                   js::numberToString(v)));
+            const double rawValue = cur.toDouble();
+            if (def.type == QStringLiteral("int")) {
+                const nm::discrete::CoerceResult coerced = nm::discrete::coerce(rawValue, def.minValue, def.maxValue);
+                if (!coerced.ok) {
+                    const QString gotStr = std::isnan(rawValue) ? QStringLiteral("NaN") : js::numberToString(rawValue);
+                    const QString detail = !std::isfinite(rawValue)
+                        ? QStringLiteral("Integer parameter '%1' in %2() requires a finite number (got %3)")
+                              .arg(def.name, call.value(QStringLiteral("name")).toString(), gotStr)
+                        : QStringLiteral("Integer parameter '%1' in %2() must round to an exact integer within |value| < %3 (got %4)")
+                              .arg(def.name, call.value(QStringLiteral("name")).toString(),
+                                   QString::number(static_cast<long long>(nm::discrete::kDiscreteIntLimit)), gotStr);
+                    pushDiag(QStringLiteral("S016"), node, detail);
+                    args.insert(argKey, def.defaultValue);
+                    return;
+                }
+                if (coerced.outOfRange) {
+                    pushDiag(QStringLiteral("S002"), node,
+                             QStringLiteral("Argument out of range for '%1' in %2() (got %3, clamped to %4)")
+                                 .arg(def.name, call.value(QStringLiteral("name")).toString(),
+                                      js::numberToString(coerced.rounded),
+                                      js::numberToString(coerced.value)));
+                }
+                args.insert(argKey, coerced.value);
+            } else {
+                const double v = clampValue(rawValue, def.minValue, def.maxValue);
+                if (v != rawValue) {
+                    pushDiag(QStringLiteral("S002"), node,
+                              QStringLiteral("Argument out of range for '%1' in %2() (got %3, clamped to %4)")
+                                  .arg(def.name, call.value(QStringLiteral("name")).toString(), js::numberToString(rawValue),
+                                       js::numberToString(v)));
+                }
+                args.insert(argKey, v);
             }
-            args.insert(argKey, v);
         } else {
             QStringList segs;
             const QJsonValue pathVal = node.toObject().value(QStringLiteral("path"));

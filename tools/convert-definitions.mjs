@@ -260,11 +260,11 @@ function normalizePortablePasses (passes) {
 async function loadInstance (defPath) {
   if (defPath.endsWith('.json')) {
     const raw = JSON.parse(readFileSync(defPath, 'utf8'))
-    if (raw.format !== undefined || raw.version !== undefined) {
+    if (raw.format !== undefined) {
       if (raw.format !== 'noisemaker-portable-effect') {
         throw new Error(`Unsupported portable format '${raw.format}' in ${defPath}`)
       }
-      if (!Number.isInteger(raw.version) || (raw.version !== 1 && raw.version !== 2)) {
+      if (!Number.isInteger(raw.version) || raw.version !== 2) {
         throw new Error(`Unsupported portable version '${raw.version}' in ${defPath}`)
       }
     }

@@ -1,10 +1,14 @@
 #include "shader_assembly.h"
 
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
 #include <QRegularExpression>
 #include <QSet>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <stdexcept>
 
 namespace nm {
@@ -382,11 +386,22 @@ bool isValidSharedIncludePath(const QString& relPath) {
     return true;
 }
 
+constexpr int kMaxIncludeDepth = 8;
+
 QString expandShaderIncludesRecursive(const QString& source,
                                       const QMap<QString, QString>& sharedSources,
                                       const QString& shaderName,
                                       QSet<QString>& visiting,
-                                      QSet<QString>& included) {
+                                      QSet<QString>& included,
+                                      int depth,
+                                      QMap<QString, QString>* depsOut) {
+    if (depth > kMaxIncludeDepth) {
+        throw std::runtime_error(
+            QStringLiteral("Maximum #include nesting depth (%1) exceeded in %2")
+                .arg(kMaxIncludeDepth)
+                .arg(shaderName)
+                .toStdString());
+    }
     QString out;
     out.reserve(source.size());
     const int n = source.size();
@@ -449,7 +464,7 @@ QString expandShaderIncludesRecursive(const QString& source,
                         QString line = source.mid(j, lineEnd - j);
                         if (line.endsWith(QLatin1Char('\r'))) line.chop(1);
                         static const QRegularExpression validIncludeRe(
-                            QStringLiteral("^#\\s*include\\s+\"([^\"]+)\"\\s*(?://.*)?$"));
+                            QStringLiteral("^#\\s*include\\s+\"([^\"]+)\"[ \\t]*$"));
                         const QRegularExpressionMatch m = validIncludeRe.match(line);
                         if (!m.hasMatch()) {
                             throw std::runtime_error(
@@ -470,6 +485,12 @@ QString expandShaderIncludesRecursive(const QString& source,
                                     .arg(target, shaderName)
                                     .toStdString());
                         }
+                        if (included.contains(target)) {
+                            throw std::runtime_error(
+                                QStringLiteral("duplicate-include: '%1' included more than once in %2")
+                                    .arg(target, shaderName)
+                                    .toStdString());
+                        }
                         QString body;
                         if (sharedSources.contains(target)) {
                             body = sharedSources.value(target);
@@ -481,16 +502,25 @@ QString expandShaderIncludesRecursive(const QString& source,
                                     .arg(target, shaderName)
                                     .toStdString());
                         }
-                        if (!included.contains(target)) {
-                            included.insert(target);
-                            visiting.insert(target);
-                            QString expandedBody = expandShaderIncludesRecursive(
-                                body, sharedSources, target, visiting, included);
-                            visiting.remove(target);
-                            out += expandedBody;
-                            if (!expandedBody.isEmpty() && !expandedBody.endsWith(QLatin1Char('\n'))) {
-                                out += QLatin1Char('\n');
-                            }
+                        static const QRegularExpression versionDirectiveRe(
+                            QStringLiteral("(?:^|\\n)[ \\t]*#\\s*version(?![A-Za-z0-9_])"));
+                        if (versionDirectiveRe.match(body).hasMatch()) {
+                            throw std::runtime_error(
+                                QStringLiteral("Shared shader header '%1' must not contain #version")
+                                    .arg(target)
+                                    .toStdString());
+                        }
+                        included.insert(target);
+                        if (depsOut) {
+                            depsOut->insert(target, body);
+                        }
+                        visiting.insert(target);
+                        QString expandedBody = expandShaderIncludesRecursive(
+                            body, sharedSources, target, visiting, included, depth + 1, depsOut);
+                        visiting.remove(target);
+                        out += expandedBody;
+                        if (!expandedBody.isEmpty() && !expandedBody.endsWith(QLatin1Char('\n'))) {
+                            out += QLatin1Char('\n');
                         }
                         i = hasNewline ? (lineEnd + 1) : n;
                         atLineStart = true;
@@ -511,10 +541,34 @@ QString expandShaderIncludesRecursive(const QString& source,
     return out;
 }
 
+void hashFramedUtf8(QCryptographicHash& hash, const QByteArray& bytes) {
+    const uint64_t len = static_cast<uint64_t>(bytes.size());
+    unsigned char be[8];
+    for (int shift = 7; shift >= 0; --shift) {
+        be[7 - shift] = static_cast<unsigned char>((len >> (shift * 8)) & 0xffu);
+    }
+    hash.addData(QByteArrayView(reinterpret_cast<const char*>(be), 8));
+    hash.addData(bytes);
+}
+
 } // namespace
 
 QString builtinSharedHashGlsl() {
     return QString::fromLatin1(kSharedHashGlsl);
+}
+
+QMap<QString, QString> loadSharedShaderSources(const QString& dataRoot) {
+    QMap<QString, QString> result;
+    if (dataRoot.isEmpty()) return result;
+    const QDir sharedDir(QDir::cleanPath(QDir(dataRoot).absoluteFilePath(QStringLiteral("shaders/shared"))));
+    if (!sharedDir.exists()) return result;
+    const QStringList files = sharedDir.entryList(QStringList{QStringLiteral("*.glsl")}, QDir::Files, QDir::Name);
+    for (const QString& fileName : files) {
+        QFile file(sharedDir.filePath(fileName));
+        if (!file.open(QIODevice::ReadOnly)) continue;
+        result.insert(QStringLiteral("shared/") + fileName, QString::fromUtf8(file.readAll()));
+    }
+    return result;
 }
 
 QString expandShaderIncludes(const QString& source,
@@ -522,7 +576,36 @@ QString expandShaderIncludes(const QString& source,
                              const QString& shaderName) {
     QSet<QString> visiting;
     QSet<QString> included;
-    return expandShaderIncludesRecursive(source, sharedSources, shaderName, visiting, included);
+    return expandShaderIncludesRecursive(source, sharedSources, shaderName, visiting, included, 0, nullptr);
+}
+
+QString digestShaderIncludes(const QString& stagePath,
+                             const QString& stageSource,
+                             const QMap<QString, QString>& sharedSources) {
+    QSet<QString> visiting;
+    QSet<QString> included;
+    QMap<QString, QString> deps;
+    (void)expandShaderIncludesRecursive(stageSource, sharedSources, stagePath, visiting, included, 0, &deps);
+
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    static const char kPrefix[] = "nm-include-v1";
+    hash.addData(QByteArrayView(kPrefix, sizeof(kPrefix))); // includes trailing NUL
+    hashFramedUtf8(hash, stagePath.toUtf8());
+    hashFramedUtf8(hash, stageSource.toUtf8());
+
+    QVector<QPair<QByteArray, QByteArray>> entries;
+    entries.reserve(deps.size());
+    for (auto it = deps.constBegin(); it != deps.constEnd(); ++it) {
+        entries.append({it.key().toUtf8(), it.value().toUtf8()});
+    }
+    std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
+        return a.first < b.first;
+    });
+    for (const auto& kv : entries) {
+        hashFramedUtf8(hash, kv.first);
+        hashFramedUtf8(hash, kv.second);
+    }
+    return QString::fromLatin1(hash.result().toHex());
 }
 
 bool shaderNeedsPackHalfPolyfill(const QString& source) {
@@ -530,8 +613,11 @@ bool shaderNeedsPackHalfPolyfill(const QString& source) {
         || containsWholeWord(source, QStringLiteral("unpackHalf2x16"));
 }
 
-QByteArray assembleShader(const QString& source, const QJsonObject& defines, bool needsPackPolyfill) {
-    const QString expandedSource = expandShaderIncludes(source);
+QByteArray assembleShader(const QString& source,
+                          const QJsonObject& defines,
+                          bool needsPackPolyfill,
+                          const QMap<QString, QString>& sharedSources) {
+    const QString expandedSource = expandShaderIncludes(source, sharedSources);
     QString injected = QStringLiteral(
         "#version 330 core\nprecision highp float;\nprecision highp int;\n");
 
