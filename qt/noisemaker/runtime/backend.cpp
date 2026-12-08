@@ -1698,7 +1698,7 @@ QString Backend::editionProgramCacheKey(const Pass& pass) const {
 }
 
 QByteArray Backend::loadEffectSource(const Pass& pass) const {
-    if (m_currentLegacy1x) {
+    if (m_currentLegacy1x && pass.effectNamespace != QStringLiteral("user")) {
         if (!m_legacy1xStore) {
             throw std::runtime_error(
                 QStringLiteral("ERR_UNSUPPORTED_SHADERS_EDITION: legacy 1.x store is unavailable for shaders %1")
@@ -1719,7 +1719,7 @@ QByteArray Backend::loadEffectSource(const Pass& pass) const {
 }
 
 QByteArray Backend::loadVertexSource(const Pass& pass) const {
-    if (m_currentLegacy1x) {
+    if (m_currentLegacy1x && pass.effectNamespace != QStringLiteral("user")) {
         if (!m_legacy1xStore) {
             throw std::runtime_error(
                 QStringLiteral("ERR_UNSUPPORTED_SHADERS_EDITION: legacy 1.x store is unavailable for shaders %1")
@@ -1785,7 +1785,8 @@ const Backend::CompiledProgram& Backend::programFor(const Pass& pass) {
     const bool vertNeedsPolyfill = usesVertexStage && shaderNeedsPackHalfPolyfill(QString::fromUtf8(vertRaw));
 
     const QMap<QString, QString> emptyShared;
-    const QMap<QString, QString>& sharedMap = m_currentLegacy1x ? emptyShared : m_sharedShaderSources;
+    const bool allowSharedIncludes = !m_currentLegacy1x || pass.effectNamespace == QStringLiteral("user");
+    const QMap<QString, QString>& sharedMap = allowSharedIncludes ? m_sharedShaderSources : emptyShared;
     const QByteArray fragAssembled = assembleShader(QString::fromUtf8(fragRaw), pass.defines, needsPolyfill, sharedMap);
     // godot `_load_vertex`/`_inject_after_version`: the SAME defines block
     // as the fragment shader is injected into an agent pass's vertex

@@ -364,6 +364,7 @@ QJsonObject compileGraphJson(const QString& source, EffectRegistry& registry,
         shadersRequested = astShaders.toString();
     }
 
+    EffectRegistry overlaidRegistry;
     EffectRegistry* activeRegistry = &registry;
     QString resolvedEdition;
     if (!shadersRequested.isEmpty()) {
@@ -376,7 +377,9 @@ QJsonObject compileGraphJson(const QString& source, EffectRegistry& registry,
         }
         try {
             resolvedEdition = store->resolveEdition(shadersRequested);
-            activeRegistry = &store->registryFor(resolvedEdition);
+            overlaidRegistry = store->registryFor(resolvedEdition);
+            overlaidRegistry.overlayUserEffectsFrom(registry);
+            activeRegistry = &overlaidRegistry;
         } catch (const std::exception& e) {
             const QJsonArray errs{QJsonObject{{QStringLiteral("message"), QString::fromUtf8(e.what())}}};
             throw CompilationError(QStringLiteral("ERR_UNSUPPORTED_SHADERS_EDITION"), QJsonArray(), errs);

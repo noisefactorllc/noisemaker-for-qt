@@ -142,6 +142,11 @@ public:
     // `format` with an unsupported `format` or `version != 2`.
     void registerEffectJson(const QByteArray& rawJson);
 
+    // Overlays only caller-registered `user.*` effects (effects, ops, starters,
+    // user enums, raw JSON) from `source` onto this registry without mutating
+    // `source`.
+    void overlayUserEffectsFrom(const EffectRegistry& source);
+
     // Default dataRoot for repo-root tools: the NOISEMAKER_QT_DATA_ROOT
     // environment variable when set, else CWD-relative "qt/noisemaker".
     // Embedding hosts should pass an explicit dataRoot to loadAll() (the

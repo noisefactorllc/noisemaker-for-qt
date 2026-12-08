@@ -933,6 +933,51 @@ void testKeyedExternalTextures(nm::EffectRegistry& reg) {
     check(threwRange, "2.x resolveUniformValue throws std::range_error when automated int exceeds |x| < 2^24");
 }
 
+void testLegacy1xUserEffectOverlay(const nm::EffectRegistry& baseReg) {
+    nm::EffectRegistry callerReg = baseReg;
+    const QByteArray userDef = R"({
+      "format": "noisemaker-portable-effect",
+      "version": 2,
+      "name": "CustomTint",
+      "namespace": "user",
+      "func": "customTint",
+      "globals": {
+        "mode": { "type": "int", "default": 0, "choices": { "warm": 0, "cool": 1 }, "uniform": "mode" }
+      },
+      "passes": [
+        { "name": "tint", "program": "tint", "inputs": { "inputTex": "inputTex" }, "outputs": { "fragColor": "outputTex" } }
+      ]
+    })";
+    callerReg.registerEffectJson(userDef);
+
+    const auto store = nm::Legacy1xStore::cachedFor(baseReg.dataRoot());
+    check(store != nullptr, "legacy_1x store available for user overlay test");
+
+    const struct { const char* pragma; const char* edition; } cases[] = {
+        {"1", "1.5.48"},
+        {"1.0", "1.0.359"},
+        {"1.0.353", "1.0.353"},
+    };
+    for (const auto& tc : cases) {
+        const QString src = QStringLiteral("search synth, user\nshaders %1\nnoise().customTint(mode: cool).write(o0)\nrender(o0)\n")
+            .arg(QString::fromLatin1(tc.pragma));
+        const nm::Graph g = nm::compileGraph(src, callerReg);
+        check(g.isLegacy1x() && g.shadersEdition == QString::fromLatin1(tc.edition),
+              "user.* Portable effect compiles under legacy 1.x pragma precision");
+        bool sawUserPass = false;
+        for (const nm::Pass& p : g.passes) {
+            if (p.effectNamespace == QStringLiteral("user") && p.func == QStringLiteral("customTint")) {
+                sawUserPass = true;
+            }
+        }
+        check(sawUserPass, "legacy 1.x graph retains overlaid user.customTint pass");
+        check(!store->registryFor(QString::fromLatin1(tc.edition)).hasEffect(QStringLiteral("user.customTint")),
+              "cached immutable legacy 1.x registry is never mutated by caller user.* overlay");
+    }
+    check(!baseReg.hasEffect(QStringLiteral("user.customTint")),
+          "base registry is never mutated by caller user.* overlay");
+}
+
 } // namespace
 
 int main() {
@@ -947,6 +992,7 @@ int main() {
     testPortableAdmission();
     testEmitterStateSizePreservation(reg);
     testKeyedExternalTextures(reg);
+    testLegacy1xUserEffectOverlay(reg);
 
     if (g_failures > 0) {
         std::cerr << g_failures << " failure(s)\n";

@@ -9,6 +9,7 @@
 #include <QLatin1Char>
 
 #include <cmath>
+#include <functional>
 #include <stdexcept>
 
 namespace nm {
@@ -206,6 +207,61 @@ void EffectRegistry::loadAll(const QString& dataRoot) {
 
 void EffectRegistry::registerEffectJson(const QByteArray& rawJson) {
     registerEffect(rawJson);
+}
+
+void EffectRegistry::overlayUserEffectsFrom(const EffectRegistry& source) {
+    QSet<QString> registeredFuncs;
+    for (auto it = source.effects_.constBegin(); it != source.effects_.constEnd(); ++it) {
+        const QString& key = it.key();
+        const QJsonObject& def = it.value();
+        const QString ns = def.value(QStringLiteral("namespace")).toString();
+        const bool isUser = (ns == QStringLiteral("user"))
+            || key.startsWith(QStringLiteral("user."))
+            || key.startsWith(QStringLiteral("user/"));
+        if (!isUser) continue;
+        const QString func = def.value(QStringLiteral("func")).toString();
+        if (!func.isEmpty() && !registeredFuncs.contains(func)) {
+            registeredFuncs.insert(func);
+            const QString opName = QStringLiteral("user.") + func;
+            const QByteArray raw = source.rawJson_.value(opName);
+            if (!raw.isEmpty() && ns == QStringLiteral("user")) {
+                registerEffect(raw);
+            } else {
+                QJsonObject normalizedDef = def;
+                if (ns.isEmpty()) normalizedDef.insert(QStringLiteral("namespace"), QStringLiteral("user"));
+                registerEffect(QJsonDocument(normalizedDef).toJson(QJsonDocument::Compact));
+            }
+        }
+        effects_.insert(key, def);
+    }
+    for (auto it = source.ops_.constBegin(); it != source.ops_.constEnd(); ++it) {
+        if (it.key().startsWith(QStringLiteral("user."))) {
+            ops_.insert(it.key(), it.value());
+        }
+    }
+    for (const QString& starter : source.starterOps_) {
+        if (starter.startsWith(QStringLiteral("user.")) || registeredFuncs.contains(starter)) {
+            starterOps_.insert(starter);
+        }
+    }
+    const QJsonValue userEnums = source.enums_.project().value(QStringLiteral("user"));
+    if (userEnums.isObject()) {
+        std::function<void(const QJsonValue&, QStringList)> copyTree =
+            [&](const QJsonValue& node, QStringList path) {
+                if (!node.isObject()) return;
+                if (Enums::isLeaf(node)) {
+                    enums_.registerChoice(path, node.toObject().value(QStringLiteral("value")));
+                    return;
+                }
+                const QJsonObject obj = node.toObject();
+                for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+                    QStringList child = path;
+                    child.append(it.key());
+                    copyTree(it.value(), std::move(child));
+                }
+            };
+        copyTree(userEnums, QStringList{QStringLiteral("user")});
+    }
 }
 
 // Mirror of renderer/canvas.js registerEffectWithRuntime() (and
