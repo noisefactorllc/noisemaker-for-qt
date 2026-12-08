@@ -693,7 +693,6 @@ void testPortableAdmission() {
         "namespace": "synth",
         "func": "demo",
         "tiling": "exact",
-        "tilingReason": "pure per-pixel",
         "samplingRadius": 0,
         "loopLevel": "exact",
         "cooperatingGroups": [{ "group": "g1", "role": "owner", "resources": { "global_a": "write" } }],
@@ -706,6 +705,83 @@ void testPortableAdmission() {
     })").object();
     const auto errsValid = nm::validateEffectDefinition(validV2);
     check(errsValid.empty(), "valid Portable Effect v2 with object-keyed passes validates cleanly");
+
+    const QJsonObject validOverlapExpr = QJsonDocument::fromJson(R"({
+        "format": "noisemaker-portable-effect",
+        "version": 2,
+        "name": "OverlapExpr",
+        "namespace": "user",
+        "func": "overlapExpr",
+        "tiling": "overlap",
+        "samplingRadius": {
+            "max": [
+                { "px": 4, "renderScale": true },
+                { "param": "radius", "scale": 1.5, "add": 1, "min": 0, "max": 16, "abs": true, "renderScale": true },
+                { "sum": [{ "px": 1 }, { "prod": [{ "param": "radius" }, { "px": 2 }] }] }
+            ]
+        },
+        "loopLevel": "noise",
+        "globals": {
+            "radius": { "type": "float", "default": 2.0, "uniform": "radius" },
+            "heightTex": { "type": "surface", "default": "none", "unset": "black", "ui": { "label": "h", "control": "surface" } },
+            "chainTex": { "type": "surface", "default": "inputTex", "unset": "chain" },
+            "namedTex": { "type": "surface", "default": "noise", "unset": "named" }
+        },
+        "passes": {
+            "main": { "program": "main", "inputs": { "c": "inputColor", "h": "heightTex" }, "outputs": { "fragColor": "outputTex" } }
+        }
+    })").object();
+    check(nm::validateEffectDefinition(validOverlapExpr).empty(),
+          "valid tiling=overlap expression samplingRadius, unset behaviors, ui.control=surface, and inputColor validate cleanly");
+
+    const QJsonObject validTilingNone = QJsonDocument::fromJson(R"({
+        "format": "noisemaker-portable-effect",
+        "version": 2,
+        "name": "TilingNone",
+        "namespace": "user",
+        "func": "tilingNone",
+        "tiling": "none",
+        "tilingReason": "reads frame history",
+        "globals": {},
+        "passes": { "main": { "program": "main", "inputs": {}, "outputs": { "fragColor": "outputTex" } } }
+    })").object();
+    check(nm::validateEffectDefinition(validTilingNone).empty(),
+          "valid tiling=none with tilingReason validates cleanly");
+
+    for (const char* badContractJson : {
+        R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"b","tiling":"overlap","globals":{},"passes":{"main":{"program":"main","inputs":{},"outputs":{"fragColor":"outputTex"}}}})",
+        R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"b","tiling":"overlap","samplingRadius":1,"tilingReason":"forbidden","globals":{},"passes":{"main":{"program":"main","inputs":{},"outputs":{"fragColor":"outputTex"}}}})",
+        R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"b","tiling":"overlap","samplingRadius":-1,"globals":{},"passes":{"main":{"program":"main","inputs":{},"outputs":{"fragColor":"outputTex"}}}})",
+        R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"b","tiling":"overlap","samplingRadius":{},"globals":{},"passes":{"main":{"program":"main","inputs":{},"outputs":{"fragColor":"outputTex"}}}})",
+        R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"b","tiling":"overlap","samplingRadius":{"param":"missing"},"globals":{"r":{"type":"float","default":1}},"passes":{"main":{"program":"main","inputs":{},"outputs":{"fragColor":"outputTex"}}}})",
+        R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"b","tiling":"overlap","samplingRadius":{"max":[]},"globals":{},"passes":{"main":{"program":"main","inputs":{},"outputs":{"fragColor":"outputTex"}}}})",
+        R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"b","tiling":"exact","samplingRadius":2,"globals":{},"passes":{"main":{"program":"main","inputs":{},"outputs":{"fragColor":"outputTex"}}}})",
+        R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"b","tiling":"exact","tilingReason":"forbidden","globals":{},"passes":{"main":{"program":"main","inputs":{},"outputs":{"fragColor":"outputTex"}}}})",
+        R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"b","tiling":"none","globals":{},"passes":{"main":{"program":"main","inputs":{},"outputs":{"fragColor":"outputTex"}}}})",
+        R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"b","tiling":"none","tilingReason":"stateful","samplingRadius":1,"globals":{},"passes":{"main":{"program":"main","inputs":{},"outputs":{"fragColor":"outputTex"}}}})",
+        R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"b","samplingRadius":1,"globals":{},"passes":{"main":{"program":"main","inputs":{},"outputs":{"fragColor":"outputTex"}}}})",
+        R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"b","cooperatingGroups":[{"group":"g","role":"owner","resources":{"not_global":"read"}}],"globals":{},"passes":{"main":{"program":"main","inputs":{},"outputs":{"fragColor":"outputTex"}}}})",
+        R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"b","globals":{"x":{"type":"float","default":0.5,"ui":{"control":"surface"}}},"passes":{"main":{"program":"main","inputs":{},"outputs":{"fragColor":"outputTex"}}}})",
+        R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"b","globals":{"x":{"type":"float","default":0.5,"unset":"black"}},"passes":{"main":{"program":"main","inputs":{},"outputs":{"fragColor":"outputTex"}}}})",
+        R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"b","globals":{"s":{"type":"surface","default":"none","unset":"named"}},"passes":{"main":{"program":"main","inputs":{},"outputs":{"fragColor":"outputTex"}}}})"
+    }) {
+        const QJsonObject badObj = QJsonDocument::fromJson(QByteArray(badContractJson)).object();
+        check(!nm::validateEffectDefinition(badObj).empty(),
+              "invalid tiling/samplingRadius/unset/cooperatingGroups/ui.control declaration rejected");
+    }
+
+    // Starter derivation: inputGeo/inputXyz/o7 are non-starters; selfTex/feedback remain starters.
+    {
+        nm::EffectRegistry sreg;
+        sreg.registerEffectJson(R"({"format":"noisemaker-portable-effect","version":2,"name":"Geo","namespace":"user","func":"geoF","globals":{},"passes":{"main":{"program":"m","inputs":{"g":"inputGeo"},"outputs":{"fragColor":"outputTex"}}}})");
+        sreg.registerEffectJson(R"({"format":"noisemaker-portable-effect","version":2,"name":"Xyz","namespace":"user","func":"xyzF","globals":{},"passes":{"main":{"program":"m","inputs":{"x":"inputXyz"},"outputs":{"fragColor":"outputTex"}}}})");
+        sreg.registerEffectJson(R"({"format":"noisemaker-portable-effect","version":2,"name":"O7","namespace":"user","func":"o7F","globals":{},"passes":{"main":{"program":"m","inputs":{"s":"o7"},"outputs":{"fragColor":"outputTex"}}}})");
+        sreg.registerEffectJson(R"({"format":"noisemaker-portable-effect","version":2,"name":"Fb","namespace":"user","func":"fbG","globals":{},"passes":{"main":{"program":"m","inputs":{"p":"selfTex","f":"feedback"},"outputs":{"fragColor":"outputTex"}}}})");
+        check(!sreg.isStarterOp(QStringLiteral("user.geoF")), "inputGeo pass input is non-starter");
+        check(!sreg.isStarterOp(QStringLiteral("user.xyzF")), "inputXyz pass input is non-starter");
+        check(!sreg.isStarterOp(QStringLiteral("user.o7F")), "o7 pass input is non-starter");
+        check(sreg.isStarterOp(QStringLiteral("user.fbG")), "selfTex/feedback generator remains starter");
+    }
 
     const QJsonObject badFormat = QJsonDocument::fromJson(R"({
         "format": "wrong-format",

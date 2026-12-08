@@ -341,6 +341,201 @@ std::string jsStringOf(const QJsonValue& value) {
     return "[object Object]";
 }
 
+bool isInputTextureType(const QString& type) {
+    return type == QLatin1String("surface")
+        || type == QLatin1String("volume")
+        || type == QLatin1String("geometry");
+}
+
+bool isValidDslIdentifier(const QString& s) {
+    if (s.isEmpty()) return false;
+    const QChar c0 = s.at(0);
+    if (!((c0 >= QLatin1Char('a') && c0 <= QLatin1Char('z'))
+          || (c0 >= QLatin1Char('A') && c0 <= QLatin1Char('Z'))
+          || c0 == QLatin1Char('_'))) {
+        return false;
+    }
+    for (int i = 1; i < s.size(); ++i) {
+        const QChar c = s.at(i);
+        if (!((c >= QLatin1Char('a') && c <= QLatin1Char('z'))
+              || (c >= QLatin1Char('A') && c <= QLatin1Char('Z'))
+              || (c >= QLatin1Char('0') && c <= QLatin1Char('9'))
+              || c == QLatin1Char('_'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void validateSamplingRadius(const QJsonValue& spec,
+                            const QJsonValue& globalsV,
+                            const std::string& basePath,
+                            int depth,
+                            Errors& errors) {
+    if (depth > 8) {
+        errors.push_back(basePath + " exceeds maximum nesting depth");
+        return;
+    }
+    if (spec.isDouble()) {
+        if (!isFiniteNumber(spec) || spec.toDouble() < 0.0) {
+            errors.push_back(basePath + " must be a non-negative finite number");
+        }
+        return;
+    }
+    if (!spec.isObject()) {
+        errors.push_back(basePath + " must be a non-negative number or a radius expression object");
+        return;
+    }
+    const QJsonObject obj = spec.toObject();
+    if (obj.isEmpty()) {
+        errors.push_back(basePath + " must not be empty");
+        return;
+    }
+    const bool hasPx = obj.contains(QStringLiteral("px"));
+    const bool hasParam = obj.contains(QStringLiteral("param"));
+    QString combineKey;
+    if (!hasPx && !hasParam) {
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            const QString k = it.key();
+            if (k == QLatin1String("max") || k == QLatin1String("sum") || k == QLatin1String("prod")) {
+                combineKey = k;
+                break;
+            }
+        }
+    }
+    const int formCount = (hasPx ? 1 : 0) + (hasParam ? 1 : 0) + (!combineKey.isEmpty() ? 1 : 0);
+    if (formCount != 1) {
+        errors.push_back(basePath + " must specify exactly one of px, param, max, sum, or prod");
+        return;
+    }
+    if (hasPx) {
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            const QString k = it.key();
+            if (k != QLatin1String("px") && k != QLatin1String("renderScale")) {
+                errors.push_back(basePath + "." + toStd(k) + " is not a recognized pixel-radius field");
+            }
+        }
+        const QJsonValue pxV = obj.value(QStringLiteral("px"));
+        if (!isFiniteNumber(pxV) || pxV.toDouble() < 0.0) {
+            errors.push_back(basePath + ".px must be a non-negative finite number");
+        }
+        const QJsonValue rsV = obj.value(QStringLiteral("renderScale"));
+        if (!rsV.isUndefined() && !rsV.isBool()) {
+            errors.push_back(basePath + ".renderScale must be a boolean");
+        }
+        return;
+    }
+    if (hasParam) {
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            const QString k = it.key();
+            if (k != QLatin1String("param") && k != QLatin1String("scale") && k != QLatin1String("add")
+                && k != QLatin1String("min") && k != QLatin1String("max")
+                && k != QLatin1String("abs") && k != QLatin1String("renderScale")) {
+                errors.push_back(basePath + "." + toStd(k) + " is not a recognized parameter-radius field");
+            }
+        }
+        const QJsonValue paramV = obj.value(QStringLiteral("param"));
+        if (!isNonEmptyString(paramV)) {
+            errors.push_back(basePath + ".param must be a non-empty parameter name");
+        } else if (globalsV.isObject() && !globalsV.toObject().contains(paramV.toString())) {
+            errors.push_back(basePath + ".param names '" + toStd(paramV.toString())
+                             + "', which is not declared in globals");
+        }
+        for (const char* numKey : {"scale", "add", "min", "max"}) {
+            const QString k = QString::fromLatin1(numKey);
+            const QJsonValue v = obj.value(k);
+            if (!v.isUndefined() && !isFiniteNumber(v)) {
+                errors.push_back(basePath + "." + numKey + " must be a finite number");
+            }
+        }
+        const QJsonValue minV = obj.value(QStringLiteral("min"));
+        const QJsonValue maxV = obj.value(QStringLiteral("max"));
+        if (isFiniteNumber(minV) && minV.toDouble() < 0.0) {
+            errors.push_back(basePath + ".min must be non-negative");
+        }
+        if (isFiniteNumber(maxV) && maxV.toDouble() < 0.0) {
+            errors.push_back(basePath + ".max must be non-negative");
+        }
+        if (isFiniteNumber(minV) && isFiniteNumber(maxV) && minV.toDouble() > maxV.toDouble()) {
+            errors.push_back(basePath + ".min (" + numToStd(minV.toDouble())
+                             + ") must not exceed max (" + numToStd(maxV.toDouble()) + ")");
+        }
+        for (const char* boolKey : {"abs", "renderScale"}) {
+            const QString k = QString::fromLatin1(boolKey);
+            const QJsonValue v = obj.value(k);
+            if (!v.isUndefined() && !v.isBool()) {
+                errors.push_back(basePath + "." + boolKey + " must be a boolean");
+            }
+        }
+        return;
+    }
+    const std::string combineStr = toStd(combineKey);
+    for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+        if (it.key() != combineKey) {
+            errors.push_back(basePath + "." + toStd(it.key())
+                             + " is not allowed alongside '" + combineStr + "'");
+        }
+    }
+    const QJsonValue itemsV = obj.value(combineKey);
+    if (!itemsV.isArray() || itemsV.toArray().isEmpty()) {
+        errors.push_back(basePath + "." + combineStr + " must be a non-empty array of radius expressions");
+        return;
+    }
+    const QJsonArray items = itemsV.toArray();
+    for (int i = 0; i < items.size(); ++i) {
+        validateSamplingRadius(items.at(i), globalsV,
+                               basePath + "." + combineStr + "." + std::to_string(i),
+                               depth + 1, errors);
+    }
+}
+
+void validateTilingDeclaration(const QJsonObject& source, const QJsonValue& globalsV, Errors& errors) {
+    const QJsonValue tilingV = source.value(QStringLiteral("tiling"));
+    const QJsonValue reasonV = source.value(QStringLiteral("tilingReason"));
+    const QJsonValue radiusV = source.value(QStringLiteral("samplingRadius"));
+    if (tilingV.isUndefined()) {
+        if (!reasonV.isUndefined()) {
+            errors.push_back("tilingReason requires tiling: \"none\"");
+        }
+        if (!radiusV.isUndefined()) {
+            errors.push_back("samplingRadius requires a tiling declaration");
+        }
+        return;
+    }
+    if (!tilingV.isString()
+        || (tilingV.toString() != QLatin1String("exact")
+            && tilingV.toString() != QLatin1String("overlap")
+            && tilingV.toString() != QLatin1String("none"))) {
+        errors.push_back("\"tiling\" must be one of exact, overlap, none");
+        return;
+    }
+    const QString mode = tilingV.toString();
+    if (mode == QLatin1String("exact")) {
+        if (!reasonV.isUndefined()) {
+            errors.push_back("tilingReason is only allowed when tiling is \"none\"");
+        }
+        if (!radiusV.isUndefined() && (!isFiniteNumber(radiusV) || radiusV.toDouble() != 0.0)) {
+            errors.push_back("samplingRadius must be 0 or omitted when tiling is \"exact\"");
+        }
+    } else if (mode == QLatin1String("overlap")) {
+        if (!reasonV.isUndefined()) {
+            errors.push_back("tilingReason is only allowed when tiling is \"none\"");
+        }
+        if (radiusV.isUndefined()) {
+            errors.push_back("samplingRadius is required when tiling is \"overlap\"");
+        } else {
+            validateSamplingRadius(radiusV, globalsV, "samplingRadius", 0, errors);
+        }
+    } else if (mode == QLatin1String("none")) {
+        if (!reasonV.isString() || reasonV.toString().trimmed().isEmpty()) {
+            errors.push_back("tilingReason must be a non-empty string when tiling is \"none\"");
+        }
+        if (!radiusV.isUndefined()) {
+            errors.push_back("samplingRadius must be omitted when tiling is \"none\"");
+        }
+    }
+}
+
 // --- std enum resolution (reference resolveStdEnum over std_enums.js) ---
 
 // Injectable std-enum tree, stored BY VALUE (setEffectValidatorStdEnums
@@ -1105,6 +1300,49 @@ void validateGlobals(const QJsonValue& globals, Errors& errors, const ValidatorC
             errors.push_back(label + ": \"colorModeUniform\" must be a non-empty string");
         }
 
+        const QJsonValue unsetV = spec.value(QStringLiteral("unset"));
+        if (!unsetV.isUndefined()) {
+            const QString typeStr = typeV.toString();
+            if (!isInputTextureType(typeStr)) {
+                errors.push_back(label + ": \"unset\" is only valid for surface, volume, or geometry globals");
+            } else if (!unsetV.isString()
+                       || (unsetV.toString() != QLatin1String("chain")
+                           && unsetV.toString() != QLatin1String("black")
+                           && unsetV.toString() != QLatin1String("own")
+                           && unsetV.toString() != QLatin1String("named"))) {
+                errors.push_back(label + ": \"unset\" must be one of chain, black, own, named");
+            } else {
+                const QString u = unsetV.toString();
+                const QJsonValue dflt = spec.value(QStringLiteral("default"));
+                if (u == QLatin1String("named")) {
+                    if (!isNonEmptyString(dflt)
+                        || dflt.toString() == QLatin1String("none")
+                        || dflt.toString() == QLatin1String("inputTex")) {
+                        errors.push_back(label + ": unset \"named\" requires a named default resource (not \"none\" or \"inputTex\")");
+                    }
+                } else if (u == QLatin1String("black") || u == QLatin1String("own")) {
+                    if (!dflt.isUndefined() && dflt.toString() != QLatin1String("none")) {
+                        errors.push_back(label + ": unset \"" + toStd(u) + "\" requires default \"none\" (got '"
+                                         + jsStringOf(dflt) + "')");
+                    }
+                } else if (u == QLatin1String("chain")) {
+                    const bool directChain = dflt.isString() && dflt.toString() == QLatin1String("inputTex");
+                    const bool activeFlagChain = (dflt.isUndefined() || (dflt.isString() && dflt.toString() == QLatin1String("none")))
+                        && isNonEmptyString(colorModeUniform);
+                    if (!directChain && !activeFlagChain) {
+                        errors.push_back(label + ": unset \"chain\" requires default \"inputTex\" or default \"none\" with colorModeUniform");
+                    }
+                }
+            }
+        }
+
+        const QJsonValue uiCheck = spec.value(QStringLiteral("ui"));
+        if (uiCheck.isObject()
+            && uiCheck.toObject().value(QStringLiteral("control")).toString() == QLatin1String("surface")
+            && !isInputTextureType(typeV.toString())) {
+            errors.push_back(label + ": ui.control \"surface\" is only valid for surface, volume, or geometry globals");
+        }
+
         const QJsonValue choices = spec.value(QStringLiteral("choices"));
         if (!choices.isUndefined()) {
             if (!choices.isObject()) {
@@ -1741,8 +1979,13 @@ std::vector<std::string> validateEffectDefinition(const QJsonValue& def) {
                     continue;
                 }
                 const QJsonObject eo = ev.toObject();
+                for (const QString& k : eo.keys()) {
+                    if (k != QLatin1String("group") && k != QLatin1String("role") && k != QLatin1String("resources")) {
+                        errors.push_back(label + ": unknown field '" + toStd(k) + "'");
+                    }
+                }
                 const QJsonValue grp = eo.value(QStringLiteral("group"));
-                if (!isNonEmptyString(grp)) {
+                if (!grp.isString() || !isValidDslIdentifier(grp.toString())) {
                     errors.push_back(label + ": \"group\" must be a DSL identifier");
                 } else if (seenGroups.contains(grp.toString())) {
                     errors.push_back(label + ": duplicate group '" + toStd(grp.toString()) + "'");
@@ -1759,6 +2002,11 @@ std::vector<std::string> validateEffectDefinition(const QJsonValue& def) {
                 } else {
                     const QJsonObject ro = res.toObject();
                     for (auto rit = ro.constBegin(); rit != ro.constEnd(); ++rit) {
+                        if (!rit.key().startsWith(QStringLiteral("global_"))
+                            || rit.key().size() <= 7) {
+                            errors.push_back(label + ": resource '" + toStd(rit.key())
+                                             + "' must be a global_* texture name");
+                        }
                         if (!rit.value().isString() || !kResourceRoles.contains(rit.value().toString())) {
                             errors.push_back(label + ": invalid resource role for '" + toStd(rit.key()) + "'");
                         }
@@ -1769,23 +2017,7 @@ std::vector<std::string> validateEffectDefinition(const QJsonValue& def) {
     }
 
     // --- tiling / loopLevel metadata ---
-    const QJsonValue tilingV = source.value(QStringLiteral("tiling"));
-    if (!tilingV.isUndefined()) {
-        if (!tilingV.isString()
-            || (tilingV.toString() != QStringLiteral("exact")
-                && tilingV.toString() != QStringLiteral("overlap")
-                && tilingV.toString() != QStringLiteral("none"))) {
-            errors.push_back("\"tiling\" must be one of exact, overlap, none");
-        }
-    }
-    const QJsonValue tilingReasonV = source.value(QStringLiteral("tilingReason"));
-    if (!tilingReasonV.isUndefined() && !tilingReasonV.isString()) {
-        errors.push_back("\"tilingReason\" must be a string");
-    }
-    const QJsonValue samplingRadiusV = source.value(QStringLiteral("samplingRadius"));
-    if (!samplingRadiusV.isUndefined() && (!isFiniteNumber(samplingRadiusV) || samplingRadiusV.toDouble() < 0.0)) {
-        errors.push_back("\"samplingRadius\" must be a non-negative finite number");
-    }
+    validateTilingDeclaration(source, globalsV, errors);
     const QJsonValue loopLevelV = source.value(QStringLiteral("loopLevel"));
     if (!loopLevelV.isUndefined()
         && (!loopLevelV.isString()

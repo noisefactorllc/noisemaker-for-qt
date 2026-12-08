@@ -26,8 +26,11 @@ namespace {
 // exactly this one effect across the whole 210-effect catalog).
 const QSet<QString>& starterInputSentinels() {
     static const QSet<QString> s = {
-        QStringLiteral("inputTex"), QStringLiteral("inputTex3d"), QStringLiteral("src"),
-        QStringLiteral("o0"), QStringLiteral("o1"),
+        QStringLiteral("inputTex"), QStringLiteral("inputTex3d"), QStringLiteral("inputGeo"),
+        QStringLiteral("inputXyz"), QStringLiteral("inputVel"),   QStringLiteral("inputRgba"),
+        QStringLiteral("src"),
+        QStringLiteral("o0"), QStringLiteral("o1"), QStringLiteral("o2"), QStringLiteral("o3"),
+        QStringLiteral("o4"), QStringLiteral("o5"), QStringLiteral("o6"), QStringLiteral("o7"),
     };
     return s;
 }
