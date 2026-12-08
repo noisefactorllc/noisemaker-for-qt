@@ -56,65 +56,27 @@ void lowerTraceThreadPriority() {
 #endif
 }
 
+std::int64_t traceCpuQuantumNanoseconds() {
 #if defined(_WIN32)
-double windowsTraceCyclesPerNanosecond() {
-    // QueryThreadCycleTime advances on every context switch with sub-microsecond
-    // precision, avoiding GetThreadTimes's 15.625 ms OS timer-tick quantum that
-    // exceeds FrameGate::ceiling() (~5.1 ms on 4 threads) and drives credit
-    // deeply negative for multiple frames. Calibrate once at normal priority by
-    // bracketing [c0, c1] strictly inside [t0, t1] across short trials and
-    // keeping the maximum observed cycles/ns rate (preemption can only lower
-    // the ratio, never inflate it).
-    double bestRate = 0.0;
-    static std::atomic<std::uint64_t> sink{0};
-    for (int trial = 0; trial < 5; ++trial) {
-        const auto t0 = std::chrono::steady_clock::now();
-        ULONG64 c0 = 0;
-        if (!QueryThreadCycleTime(GetCurrentThread(), &c0)) return 0.0;
-        std::uint64_t acc = static_cast<std::uint64_t>(trial) + 1u;
-        while (std::chrono::duration_cast<std::chrono::microseconds>(
-                   std::chrono::steady_clock::now() - t0).count() < 250) {
-            for (int i = 0; i < 64; ++i) {
-                acc = acc * 6364136223846793005ull + 1442695040888963407ull;
-            }
-        }
-        sink.store(acc, std::memory_order_relaxed);
-        ULONG64 c1 = 0;
-        if (!QueryThreadCycleTime(GetCurrentThread(), &c1)) return 0.0;
-        const auto t1 = std::chrono::steady_clock::now();
-        const auto wallNs = std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
-        if (wallNs > 0 && c1 > c0) {
-            const double rate = static_cast<double>(c1 - c0) / static_cast<double>(wallNs);
-            if (rate > bestRate) bestRate = rate;
-        }
+    // GetThreadTimes advances in whole OS clock ticks rather than per context
+    // switch. Query the documented tick increment (100 ns units, typically
+    // 15.625 ms) so FrameGate can retain up to one quantum of earned credit
+    // while a trace is active instead of discarding it before the tick lands.
+    DWORD adjustment = 0;
+    DWORD increment = 0;
+    BOOL disabled = FALSE;
+    if (GetSystemTimeAdjustment(&adjustment, &increment, &disabled) && increment > 0) {
+        const std::int64_t quantum = static_cast<std::int64_t>(increment) * 100;
+        return std::clamp<std::int64_t>(quantum, 1000000, 50000000);
     }
-    if (!(bestRate >= 0.05 && bestRate <= 100.0)) return 0.0;
-    return bestRate;
-}
-
-double windowsCyclesPerNanosecond() {
-    static const double rate = windowsTraceCyclesPerNanosecond();
-    return rate;
-}
+    return 15625000;
+#else
+    return 0;
 #endif
+}
 
 std::int64_t traceCpuNanoseconds() {
 #if defined(_WIN32)
-    const double rate = windowsCyclesPerNanosecond();
-    if (rate > 0.0) {
-        ULONG64 cycles = 0;
-        if (QueryThreadCycleTime(GetCurrentThread(), &cycles)) {
-            thread_local bool hasBase = false;
-            thread_local ULONG64 baseCycles = 0;
-            if (!hasBase) {
-                baseCycles = cycles;
-                hasBase = true;
-            }
-            if (cycles >= baseCycles) {
-                return static_cast<std::int64_t>(static_cast<double>(cycles - baseCycles) / rate);
-            }
-        }
-    }
     FILETIME creation, exit, kernel, user;
     if (GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel, &user)) {
         const auto ticks = [](const FILETIME& value) {
@@ -410,11 +372,26 @@ struct AsyncOverlays::FrameGate {
     std::atomic<bool> rendering{false};
     std::atomic<std::uint64_t> serial{0};
     std::atomic<std::int64_t> credit{0};
+    std::atomic<int> activeJobs{0};
     std::chrono::steady_clock::time_point started;
     const double cores = std::max(1u, std::thread::hardware_concurrency());
+    const std::int64_t cpuQuantum = traceCpuQuantumNanoseconds();
 
     std::int64_t ceiling() const {
         return static_cast<std::int64_t>((1e9 / 60.0) * cores / (3.0 * cores + 1.0));
+    }
+    std::int64_t grantCeiling() const {
+        return activeJobs.load(std::memory_order_acquire) > 0 ? ceiling() + cpuQuantum : ceiling();
+    }
+    void jobStarted() {
+        activeJobs.fetch_add(1, std::memory_order_acq_rel);
+    }
+    void jobFinished() {
+        if (activeJobs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            const auto cap = ceiling();
+            auto current = credit.load();
+            while (current > cap && !credit.compare_exchange_weak(current, cap)) {}
+        }
     }
     void grant() {
         const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -423,8 +400,9 @@ struct AsyncOverlays::FrameGate {
         // below the contract's 1/(2N) allowance for N hardware threads.
         const double share = cores / (3.0 * cores + 1.0);
         const auto earned = static_cast<std::int64_t>(elapsed * share);
+        const auto cap = grantCeiling();
         auto current = credit.load();
-        while (!credit.compare_exchange_weak(current, std::min(ceiling(), current + earned))) {}
+        while (!credit.compare_exchange_weak(current, std::min(cap, current + earned))) {}
     }
 };
 
@@ -545,13 +523,7 @@ void flipRows(std::vector<std::uint8_t>& pixels, QSize size) {
 
 } // namespace
 
-AsyncOverlays::AsyncOverlays() : m_frameGate(std::make_shared<FrameGate>()) {
-#if defined(_WIN32)
-    // Calibrate the cycle clock once on the caller's normal-priority thread
-    // before any lowered-priority trace worker contends with frame rendering.
-    (void)windowsCyclesPerNanosecond();
-#endif
-}
+AsyncOverlays::AsyncOverlays() : m_frameGate(std::make_shared<FrameGate>()) {}
 
 AsyncOverlays::~AsyncOverlays() {
     clear();
@@ -569,14 +541,21 @@ void AsyncOverlays::startJob(Job& job) {
         lowerTraceThreadPriority();
         std::vector<std::uint8_t> pixels;
         bool completed = false;
-        if (!target->cancelledOrWait(*gate)) {
-            StrokeCanvas canvas(size.width(), size.height());
-            const TraceResult result = runAsyncInit(effectKey, canvas, params,
-                                                    [target, &gate] { return target->cancelledOrWait(*gate); });
-            if (result != TraceResult::Cancelled && !target->cancelledOrWait(*gate)) {
-                pixels = canvas.unpremultipliedRgba8();
-                flipRows(pixels, size);
-                completed = true;
+        {
+            struct ActiveJobGuard {
+                FrameGate& m_gate;
+                explicit ActiveJobGuard(FrameGate& g) : m_gate(g) { m_gate.jobStarted(); }
+                ~ActiveJobGuard() { m_gate.jobFinished(); }
+            } activeJob(*gate);
+            if (!target->cancelledOrWait(*gate)) {
+                StrokeCanvas canvas(size.width(), size.height());
+                const TraceResult result = runAsyncInit(effectKey, canvas, params,
+                                                        [target, &gate] { return target->cancelledOrWait(*gate); });
+                if (result != TraceResult::Cancelled && !target->cancelledOrWait(*gate)) {
+                    pixels = canvas.unpremultipliedRgba8();
+                    flipRows(pixels, size);
+                    completed = true;
+                }
             }
         }
         effectKey = QString();
