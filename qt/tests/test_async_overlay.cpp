@@ -661,6 +661,12 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     const bool pendingAfterRetrace = background.overlayTracesPending();
     const QImage duringRetrace = background.readSurface();
     double switchMs = -1.0; // the render() that uploads the completed trace
+    // The assigned pipeline flushes the latest asyncInit update before each
+    // rendered frame (337ca631): while the re-trace runs, a frame's overlay
+    // is the trace's latest snapshot, neither the previous overlay nor the
+    // completed one. The first re-trace frame keeps the previous overlay;
+    // the snapshot lands from the next frame on.
+    bool progressiveSeen = false;
     while (static_cast<int>(retraceMs.size()) < kTimedFrames && background.overlayTracesPending()) {
         const double sample = timedRender();
         if (!background.overlayTracesPending()) {
@@ -668,6 +674,10 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
             break;
         }
         retraceMs.push_back(sample);
+        if (!progressiveSeen) {
+            const QImage frame = background.readSurface();
+            progressiveSeen = frame != syncSeed1 && frame != syncSeed2;
+        }
     }
     const double retraceCpus = (processCpuSeconds() - cpu) / secondsSince(start);
     // The overlay must change to the completed trace while a live host keeps
@@ -725,6 +735,10 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
             break;
         }
         pacedMs.push_back(sample);
+        if (!progressiveSeen) {
+            const QImage frame = background.readSurface();
+            progressiveSeen = frame != syncSeed1 && frame != syncSeed2;
+        }
     }
     // The completion is observable only on the render after the trace
     // finishes, and the deadline above gates issuing frames, so the
@@ -819,6 +833,8 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     } else if (hostAttributed) {
         std::printf("  the host's other processes took no measurable CPU over the wait; the bound stays at the %.2f CPUs the frames left\n", spareCpus);
     }
+    check(progressiveSeen,
+          "a frame during the re-trace shows the trace's latest snapshot: neither the previous overlay nor the completed one");
     check(completedLive,
           "the overlay changes to the completed trace while frames continue at 60 Hz, within ten times the trace's time "
           "at the CPU that the frames leave it, plus the measured observation window");
@@ -931,7 +947,8 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
           "every sampled render during a 1920x1080 re-trace stays within four steady frames");
     check(pendingAfterRetrace && retraceRender <= 4.0 * steady + 0.05 && retraceRender < 0.5 * syncRetrace,
           "during a 1920x1080 re-trace render() takes a frame's time, not the trace's");
-    check(duringRetrace == syncSeed1, "the previous overlay keeps rendering until the new trace completes");
+    check(duringRetrace == syncSeed1,
+          "the re-trace's first frame keeps the previous overlay; the trace's latest snapshot lands from the next frame on");
     return syncRetrace;
 }
 

@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <mutex>
 #include <thread>
 #include <time.h>
 
@@ -382,6 +383,43 @@ struct AsyncOverlays::Job {
     // The overlay's rows in texture order, bottom row first: the worker
     // flips them, so the upload copies them as they are.
     std::vector<std::uint8_t> pixels;
+    // The latest in-trace canvas, in texture order: the worker snapshots it
+    // wherever the reference calls updateTexture (337ca631 coalesces those
+    // calls per texture), the render thread uploads at most one per
+    // rendered frame, and a superseded trace's pending snapshot is dropped
+    // with the job. The mutex orders the worker's writes against the
+    // render thread's take.
+    std::mutex snapshotMutex;
+    std::vector<std::uint8_t> snapshot;
+    bool snapshotPending = false;
+    // The worker's own clock for its snapshot cadence: a full-canvas
+    // straight-alpha conversion costs about as much as a frame's trace, so
+    // the worker takes at most one snapshot per interval and the render
+    // thread still flushes a latest state every frame. Worker-only field.
+    static constexpr std::chrono::milliseconds kSnapshotInterval{1000};
+    std::chrono::steady_clock::time_point lastSnapshot{};
+
+    // Moves the pending snapshot out, or reports none.
+    bool takeSnapshot(std::vector<std::uint8_t>& out) {
+        const std::lock_guard<std::mutex> lock(snapshotMutex);
+        if (!snapshotPending) return false;
+        snapshotPending = false;
+        out = std::move(snapshot);
+        snapshot.clear();
+        return true;
+    }
+
+    // Re-baselines the CPU accounting after worker work the frame gate does
+    // not budget: the snapshot copy is upload-path work (the reference does
+    // it on the browser's upload path, not on the trace's own thread), so
+    // the next checkpoint charges only the CPU spent after it.
+    void rebaseCpu(FrameGate& gate) {
+        lastSerial = gate.serial.load();
+        lastRendering = gate.rendering.load();
+        lastCheckpoint = std::chrono::steady_clock::now();
+        lastCpu = traceCpuNanoseconds();
+        measured = true;
+    }
     std::thread thread;
 
     bool cancelledOrWait(FrameGate& gate) {
@@ -502,8 +540,43 @@ void AsyncOverlays::startJob(Job& job) {
         bool completed = false;
         if (!target->cancelledOrWait(*gate)) {
             StrokeCanvas canvas(size.width(), size.height());
+            // The reference uploads its canvas wherever updateTexture is
+            // called; 337ca631 coalesces those calls per texture and
+            // flushes the latest before each rendered frame. The worker
+            // snapshots the canvas there, the latest state wins, and the
+            // render thread uploads at most one snapshot per frame. While
+            // an unconsumed snapshot is pending the copy is skipped: its
+            // state still flushes this frame, and the canvas keeps tracing
+            // instead of spending the trace's CPU on copies the frame
+            // cannot consume.
+            const auto onUpdate = [target, &canvas, &gate](const QString&) {
+                if (target->cancelled.load(std::memory_order_acquire)) return;
+                {
+                    const std::lock_guard<std::mutex> lock(target->snapshotMutex);
+                    if (target->snapshotPending) return;
+                }
+                const auto now = std::chrono::steady_clock::now();
+                if (gate->rendering.load(std::memory_order_acquire)) {
+                    return; // take it between frames, when the renderer is idle
+                }
+                if (target->lastSnapshot != std::chrono::steady_clock::time_point{}
+                    && now - target->lastSnapshot < target->kSnapshotInterval) {
+                    return;
+                }
+                std::vector<std::uint8_t> copy = canvas.unpremultipliedRgba8();
+                flipRows(copy, target->size);
+                target->lastSnapshot = now;
+                const std::lock_guard<std::mutex> lock(target->snapshotMutex);
+                target->snapshotPending = true;
+                target->snapshot = std::move(copy);
+                // The copy is not the trace's own work: re-baseline the CPU
+                // accounting so the next checkpoint charges only the CPU the
+                // trace spends after it.
+                target->rebaseCpu(*gate);
+            };
             const TraceResult result = runAsyncInit(effectKey, canvas, params,
-                                                    [target, &gate] { return target->cancelledOrWait(*gate); });
+                                                    [target, &gate] { return target->cancelledOrWait(*gate); },
+                                                    onUpdate);
             if (result != TraceResult::Cancelled && !target->cancelledOrWait(*gate)) {
                 pixels = canvas.unpremultipliedRgba8();
                 flipRows(pixels, size);
@@ -574,24 +647,55 @@ int AsyncOverlays::sync(Backend& backend, const Graph& graph, QSize size) {
         };
 
         if (!m_background) {
+            if (node.job && node.showingSnapshot) {
+                // Left over from the background mode: put the last
+                // non-snapshot upload back before the mode's own upload.
+                node.showingSnapshot = false;
+                for (const QString& texId : node.textureIds) backend.uploadGeneratedTexture(texId, node.completedPixels, node.size, true);
+            }
             retire(std::move(node.job)); // left over from the background mode
             if (upToDate) continue;
-            upload(generateAsyncOverlay(pass.effectKey, size, params), false, false);
+            node.completedPixels = generateAsyncOverlay(pass.effectKey, size, params);
+            node.showingSnapshot = false;
+            upload(node.completedPixels, false, false);
             ++uploads;
             continue;
         }
 
         if (node.job && node.job->matches(pass.effectKey, size, params)) {
-            if (!node.job->done.load(std::memory_order_acquire)) continue; // keep the uploaded overlay
+            if (!node.job->done.load(std::memory_order_acquire)) {
+                // The assigned pipeline flushes the latest asyncInit update
+                // before each rendered frame (337ca631): upload the trace's
+                // latest snapshot, at most one upload per frame. The node's
+                // recorded state stays the last non-snapshot upload, so a
+                // change back to the drawn values still keeps that frame,
+                // and a superseded trace restores it below.
+                std::vector<std::uint8_t> latest;
+                if (node.job->takeSnapshot(latest)) {
+                    for (const QString& texId : textureIds) backend.uploadGeneratedTexture(texId, latest, size, true);
+                    node.showingSnapshot = true;
+                }
+                continue; // keep the uploaded overlay: previous, placeholder or snapshot
+            }
             std::unique_ptr<Job> job = std::move(node.job);
             job->release();
             if (job->completed) {
-                upload(job->pixels, false, true);
+                node.completedPixels = std::move(job->pixels);
+                node.showingSnapshot = false;
+                upload(node.completedPixels, false, true);
                 ++uploads;
                 continue;
             }
             // Only a cancelled trace ends incomplete, and a node's current
             // trace is never cancelled; trace again below if it ever is.
+        }
+        if (node.job && node.showingSnapshot) {
+            // A superseded trace showed a snapshot: put the last
+            // non-snapshot upload back, which the reference's cancelled
+            // trace also leaves in place until the new trace's cleared
+            // canvas lands.
+            node.showingSnapshot = false;
+            for (const QString& texId : node.textureIds) backend.uploadGeneratedTexture(texId, node.completedPixels, node.size, true);
         }
         retire(std::move(node.job)); // superseded: its pixels are never uploaded
         if (upToDate) continue;
@@ -599,8 +703,9 @@ int AsyncOverlays::sync(Backend& backend, const Graph& graph, QSize size) {
         // show a transparent overlay, the reference's cleared canvas, rather
         // than another size's texels.
         if (!uploaded || node.size != size || node.effectKey != pass.effectKey) {
-            upload(std::vector<std::uint8_t>(static_cast<size_t>(size.width()) * static_cast<size_t>(size.height()) * 4, 0),
-                   true, true);
+            node.completedPixels.assign(static_cast<size_t>(size.width()) * static_cast<size_t>(size.height()) * 4, 0);
+            node.showingSnapshot = false;
+            upload(node.completedPixels, true, true);
         }
         auto job = std::make_unique<Job>();
         job->effectKey = pass.effectKey;

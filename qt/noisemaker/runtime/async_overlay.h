@@ -30,12 +30,14 @@
 //     Chromium 153 on the same machine completes fibers in 4.4 s at
 //     256x256 and 33 s at 1920x1080.
 // A live host cannot stop for that long on every edit or resize (GAP-038),
-// so OverlayTraceMode::Background traces on a worker thread and keeps the
-// previous overlay until the new one completes; the reference instead shows
-// its canvas cleared and then filling in. Neither mode needs the
-// reference's 300 ms debounce, which keeps a dragged slider from restarting
-// its progressive trace: a synchronous render shows each change at once,
-// and a background trace that a newer change supersedes is cancelled.
+// so OverlayTraceMode::Background traces on a worker thread: each rendered
+// frame flushes the trace's latest snapshot, the reference's coalesced
+// updateTexture behavior (337ca631), so the overlay shows its canvas
+// cleared and then filling in there too, and a trace that a newer change
+// supersedes is cancelled with its pending snapshot. Neither mode needs
+// the reference's 300 ms debounce, which keeps a dragged slider from
+// restarting its progressive trace: a synchronous render shows each change
+// at once.
 //
 // Parameters. The reference passes `params` as a plain object and reads it
 // with JavaScript semantics: `params.seed || 1` and
@@ -106,10 +108,10 @@ std::vector<std::uint8_t> generateAsyncOverlay(const QString& effectKey, QSize s
 // state, and work on their own deep copy of the parameters. The worker runs
 // at a lowered priority, below the threads that draw a frame (GAP-038,
 // async_overlay.cpp), and flips its rows into texture order. sync(), on the
-// render thread, never waits for a worker: it reads an atomic flag and
-// uploads a completed trace, but only when it still matches the node's
-// current effect, parameters and size: a newer change cancels the older
-// trace and its pixels are never uploaded.
+// render thread, never waits for a worker: it reads atomic flags and
+// uploads the trace's latest snapshot or a completed trace, but only when
+// it still matches the node's current effect, parameters and size: a newer
+// change cancels the older trace and its pixels are never uploaded.
 class AsyncOverlays {
 public:
     AsyncOverlays();
@@ -127,9 +129,11 @@ public:
     // effect, parameters and the render size, and removes the textures of
     // nodes no longer in the graph. A node whose texture the host supplied
     // is skipped, and a host texture is never removed. In the background
-    // mode a node keeps its previous overlay while its new trace runs, and
-    // shows a transparent overlay before its first trace at the current
-    // size completes. The Backend's GL context must be current. Returns the
+    // mode a running trace uploads its latest snapshot before each rendered
+    // frame; a node keeps its previous overlay until the first snapshot
+    // lands, shows a transparent overlay before its first trace at the
+    // current size, and puts its previous overlay back when the trace is
+    // superseded. The Backend's GL context must be current. Returns the
     // number of overlays uploaded from completed traces. The node's
     // compiled pass uniforms decide the trace's params (asyncInitParams()).
     int sync(Backend& backend, const Graph& graph, QSize size);
@@ -164,6 +168,13 @@ private:
         QJsonObject params;
         bool placeholder = false; // transparent, uploaded before the first trace completed
         QStringList textureIds;
+        // The pixels of the last non-snapshot upload (the completed trace or
+        // the transparent placeholder), in texture order: a superseded trace
+        // that showed a snapshot puts these back.
+        std::vector<std::uint8_t> completedPixels;
+        // True while the textures show a background trace's snapshot rather
+        // than completedPixels.
+        bool showingSnapshot = false;
         // The background trace for the node's current state, if any.
         std::unique_ptr<Job> job;
     };
