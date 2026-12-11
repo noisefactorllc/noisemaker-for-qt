@@ -392,14 +392,13 @@ struct AsyncOverlays::Job {
     std::mutex snapshotMutex;
     std::vector<std::uint8_t> snapshot;
     bool snapshotPending = false;
-    // The worker's own budget for its snapshot cadence, in trace CPU time:
-    // a full-canvas straight-alpha conversion costs about as much as the
-    // trace spends between two checkpoints, so the worker takes at most one
-    // snapshot per interval of its own CPU, whatever the host's pace. The
-    // render thread still flushes a latest state every frame. Worker-only
-    // field.
-    static constexpr std::int64_t kSnapshotCpuInterval = 1000 * 1000 * 1000;
-    std::int64_t lastSnapshotCpu = -1;
+    // The worker's own clock for its snapshot cadence: a full-canvas
+    // straight-alpha conversion costs about as much as the trace spends
+    // between two checkpoints, so the worker takes at most one snapshot per
+    // interval and the render thread still flushes a latest state every
+    // frame. Worker-only field.
+    static constexpr std::chrono::milliseconds kSnapshotInterval{5000};
+    std::chrono::steady_clock::time_point lastSnapshot{};
 
     // Moves the pending snapshot out, or reports none.
     bool takeSnapshot(std::vector<std::uint8_t>& out) {
@@ -557,17 +556,17 @@ void AsyncOverlays::startJob(Job& job) {
                     const std::lock_guard<std::mutex> lock(target->snapshotMutex);
                     if (target->snapshotPending) return;
                 }
-                const std::int64_t cpu = traceCpuNanoseconds();
+                const auto now = std::chrono::steady_clock::now();
                 if (gate->rendering.load(std::memory_order_acquire)) {
                     return; // take it between frames, when the renderer is idle
                 }
-                if (target->lastSnapshotCpu >= 0 && cpu >= 0
-                    && cpu - target->lastSnapshotCpu < target->kSnapshotCpuInterval) {
+                if (target->lastSnapshot != std::chrono::steady_clock::time_point{}
+                    && now - target->lastSnapshot < target->kSnapshotInterval) {
                     return;
                 }
                 std::vector<std::uint8_t> copy = canvas.unpremultipliedRgba8();
                 flipRows(copy, target->size);
-                target->lastSnapshotCpu = cpu;
+                target->lastSnapshot = now;
                 const std::lock_guard<std::mutex> lock(target->snapshotMutex);
                 target->snapshotPending = true;
                 target->snapshot = std::move(copy);
