@@ -393,11 +393,10 @@ struct AsyncOverlays::Job {
     std::vector<std::uint8_t> snapshot;
     bool snapshotPending = false;
     // The worker's own clock for its snapshot cadence: a full-canvas
-    // straight-alpha conversion costs about as much as the trace spends
-    // between two checkpoints, so the worker takes at most one snapshot per
-    // interval and the render thread still flushes a latest state every
-    // frame. Worker-only field.
-    static constexpr std::chrono::milliseconds kSnapshotInterval{5000};
+    // straight-alpha conversion costs about as much as a frame's trace, so
+    // the worker takes at most one snapshot per interval and the render
+    // thread still flushes a latest state every frame. Worker-only field.
+    static constexpr std::chrono::milliseconds kSnapshotInterval{1000};
     std::chrono::steady_clock::time_point lastSnapshot{};
 
     // Moves the pending snapshot out, or reports none.
