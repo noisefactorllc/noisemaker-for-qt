@@ -491,6 +491,32 @@ class HarnessContractTests(unittest.TestCase):
                                        capture_output=True, text=True).stdout.strip())
         return shas[0], shas[1]
 
+    def test_legacy_edition_extraction_keeps_destination_out_of_tar_arguments(self):
+        # GNU tar interprets backslash escapes in -C paths on Windows.
+        probe = r"""
+import assert from 'node:assert/strict'
+import child from 'node:child_process'
+import { syncBuiltinESMExports } from 'node:module'
+const archive = Buffer.from('archive')
+const extractions = []
+child.execFileSync = (command, args, options) => {
+  if (command === 'git') {
+    if (args[2] === 'rev-parse') return Buffer.from(args[3].split('^')[0])
+    if (args[2] === 'ls-tree') return Buffer.from('100644 blob a\tfile\0')
+    if (args[2] === 'archive') return archive
+  }
+  assert.equal(command, 'tar')
+  extractions.push({ args, cwd: options.cwd, input: options.input })
+}
+syncBuiltinESMExports()
+const { legacySourceRoot } = await import('./tools/fixture-edition.mjs')
+const dir = legacySourceRoot('1')
+assert.deepEqual(extractions, [{ args: ['-xf', '-'], cwd: dir, input: archive }])
+"""
+        result = subprocess.run(["node", "--input-type=module", "-e", probe],
+                                cwd=REPO, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_scripts_test_rejects_a_reference_checkout_that_is_not_at_the_pin(self):
         # GAP-054: a reused or caller-set checkout that contains the pin but has
         # another HEAD stops the run before any gate, naming HEAD and PIN.

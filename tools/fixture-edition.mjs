@@ -32,7 +32,7 @@ export function legacySourceRoot (version) {
     'shaders/effects/manifest.json', 'share/palettes.json')
   const dir = mkdtempSync(join(tmpdir(), 'nm-edition-'))
   process.once('exit', () => rmSync(dir, { recursive: true, force: true }))
-  execFileSync('tar', ['-xf', '-', '-C', dir], { input: data })
+  execFileSync('tar', ['-xf', '-'], { cwd: dir, input: data })
   return dir
 }
 
