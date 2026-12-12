@@ -812,6 +812,12 @@ int main() {
             const QJsonArray probes = corpusDoc.object().value(QStringLiteral("probes")).toArray();
             const QString commit = corpusDoc.object().value(QStringLiteral("provenance"))
                                        .toObject().value(QStringLiteral("referenceCommit")).toString();
+            QFile script(QStringLiteral("scripts/test"));
+            if (!script.open(QIODevice::ReadOnly | QIODevice::Text)
+                || !script.readAll().split('\n').contains("const PIN = '" + commit.toUtf8() + "'")) {
+                std::printf("FAIL: differential corpus reference differs from scripts/test\n");
+                ++g_failures;
+            }
             if (probes.isEmpty() || commit.isEmpty()) {
                 std::printf("FAIL: differential corpus has no probes/provenance\n");
                 ++g_failures;

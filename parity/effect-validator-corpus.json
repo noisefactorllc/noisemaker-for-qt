@@ -1,7 +1,7 @@
 {
  "provenance": {
   "reference": "noisefactorllc/noisemaker",
-  "referenceCommit": "24250c8c69610017b1413ccb9dc29a627663a790",
+  "referenceCommit": "83edbad6141c4f76184c9a22c8711ebe2365a1a3",
   "generator": "parity/gen-effect-validator-corpus.mjs",
   "note": "referenceErrors are the reference validateEffectDefinition() output at referenceCommit, verbatim. Consumers compare SORTED error lists (port emits sorted key order; see effect_validator.h deviation note)."
  },
@@ -17442,7 +17442,7 @@
     ]
    },
    "referenceErrors": [
-    "Pass 0: \"workgroups\" must be an array of 1-3 numbers or uniform names"
+    "Pass 0: \"workgroups\" must be an array of 1-3 positive integers or uniform names"
    ]
   },
   {
@@ -21086,7 +21086,7 @@
     ]
    },
    "referenceErrors": [
-    "Global 'mode': \"default\" must be a finite integer",
+    "Global 'mode': \"default\" must be a finite integer with |value| < 16777216",
     "Global 'mode': default 1.5 is not among the declared choice values"
    ]
   },
@@ -21302,7 +21302,7 @@
     ]
    },
    "referenceErrors": [
-    "Global 'mode': \"default\" must be a finite integer"
+    "Global 'mode': \"default\" must be a finite integer with |value| < 16777216"
    ]
   },
   {
@@ -23015,7 +23015,7 @@
     ]
    },
    "referenceErrors": [
-    "Global 'amount': \"min\" must be a finite number or an array of 1 finite numbers"
+    "Global 'amount': \"min\" must be a finite number"
    ]
   },
   {
@@ -27040,6 +27040,295 @@
     "Pass 0.conditions.runIf: uniform 'mode' does not reference a declared global",
     "Pass 0.conditions.skipIf: uniform 'flag' does not reference a declared global",
     "Pass 0: inputs['paramTex'] references unsupported texture 'surfaceIn'"
+   ]
+  },
+  {
+   "id": "invalid workgroup count 0",
+   "def": {
+    "name": "Validator Probe",
+    "namespace": "synth",
+    "func": "validatorProbe",
+    "globals": {},
+    "passes": [
+     {
+      "program": "p",
+      "workgroups": [
+       1,
+       0
+      ]
+     }
+    ]
+   },
+   "referenceErrors": [
+    "Pass 0: \"workgroups\" must be an array of 1-3 positive integers or uniform names"
+   ]
+  },
+  {
+   "id": "invalid workgroup count -1",
+   "def": {
+    "name": "Validator Probe",
+    "namespace": "synth",
+    "func": "validatorProbe",
+    "globals": {},
+    "passes": [
+     {
+      "program": "p",
+      "workgroups": [
+       1,
+       -1
+      ]
+     }
+    ]
+   },
+   "referenceErrors": [
+    "Pass 0: \"workgroups\" must be an array of 1-3 positive integers or uniform names"
+   ]
+  },
+  {
+   "id": "invalid workgroup count 1.5",
+   "def": {
+    "name": "Validator Probe",
+    "namespace": "synth",
+    "func": "validatorProbe",
+    "globals": {},
+    "passes": [
+     {
+      "program": "p",
+      "workgroups": [
+       1,
+       1.5
+      ]
+     }
+    ]
+   },
+   "referenceErrors": [
+    "Pass 0: \"workgroups\" must be an array of 1-3 positive integers or uniform names"
+   ]
+  },
+  {
+   "id": "workgroup count and uniform",
+   "def": {
+    "name": "Validator Probe",
+    "namespace": "synth",
+    "func": "validatorProbe",
+    "globals": {},
+    "passes": [
+     {
+      "program": "p",
+      "workgroups": [
+       1,
+       "width"
+      ]
+     }
+    ]
+   },
+   "referenceErrors": []
+  },
+  {
+   "id": "invalid int default 16777216",
+   "def": {
+    "name": "Validator Probe",
+    "namespace": "synth",
+    "func": "validatorProbe",
+    "globals": {
+     "count": {
+      "type": "int",
+      "default": 16777216
+     }
+    },
+    "passes": [
+     {
+      "program": "p"
+     }
+    ]
+   },
+   "referenceErrors": [
+    "Global 'count': \"default\" must be a finite integer with |value| < 16777216"
+   ]
+  },
+  {
+   "id": "invalid int min -16777216",
+   "def": {
+    "name": "Validator Probe",
+    "namespace": "synth",
+    "func": "validatorProbe",
+    "globals": {
+     "count": {
+      "type": "int",
+      "default": 0,
+      "min": -16777216
+     }
+    },
+    "passes": [
+     {
+      "program": "p"
+     }
+    ]
+   },
+   "referenceErrors": [
+    "Global 'count': \"min\" must be a finite integer with |value| < 16777216 for type 'int'"
+   ]
+  },
+  {
+   "id": "invalid int max 16777216",
+   "def": {
+    "name": "Validator Probe",
+    "namespace": "synth",
+    "func": "validatorProbe",
+    "globals": {
+     "count": {
+      "type": "int",
+      "default": 0,
+      "max": 16777216
+     }
+    },
+    "passes": [
+     {
+      "program": "p"
+     }
+    ]
+   },
+   "referenceErrors": [
+    "Global 'count': \"max\" must be a finite integer with |value| < 16777216 for type 'int'"
+   ]
+  },
+  {
+   "id": "invalid int min -1.5",
+   "def": {
+    "name": "Validator Probe",
+    "namespace": "synth",
+    "func": "validatorProbe",
+    "globals": {
+     "count": {
+      "type": "int",
+      "default": 0,
+      "min": -1.5
+     }
+    },
+    "passes": [
+     {
+      "program": "p"
+     }
+    ]
+   },
+   "referenceErrors": [
+    "Global 'count': \"min\" must be a finite integer with |value| < 16777216 for type 'int'"
+   ]
+  },
+  {
+   "id": "invalid int step 0",
+   "def": {
+    "name": "Validator Probe",
+    "namespace": "synth",
+    "func": "validatorProbe",
+    "globals": {
+     "count": {
+      "type": "int",
+      "default": 0,
+      "step": 0
+     }
+    },
+    "passes": [
+     {
+      "program": "p"
+     }
+    ]
+   },
+   "referenceErrors": [
+    "Global 'count': \"step\" must be a positive integer with value < 16777216 for type 'int'"
+   ]
+  },
+  {
+   "id": "invalid int step 0.5",
+   "def": {
+    "name": "Validator Probe",
+    "namespace": "synth",
+    "func": "validatorProbe",
+    "globals": {
+     "count": {
+      "type": "int",
+      "default": 0,
+      "step": 0.5
+     }
+    },
+    "passes": [
+     {
+      "program": "p"
+     }
+    ]
+   },
+   "referenceErrors": [
+    "Global 'count': \"step\" must be a positive integer with value < 16777216 for type 'int'"
+   ]
+  },
+  {
+   "id": "invalid int step 16777216",
+   "def": {
+    "name": "Validator Probe",
+    "namespace": "synth",
+    "func": "validatorProbe",
+    "globals": {
+     "count": {
+      "type": "int",
+      "default": 0,
+      "step": 16777216
+     }
+    },
+    "passes": [
+     {
+      "program": "p"
+     }
+    ]
+   },
+   "referenceErrors": [
+    "Global 'count': \"step\" must be a positive integer with value < 16777216 for type 'int'"
+   ]
+  },
+  {
+   "id": "valid int bounds and step",
+   "def": {
+    "name": "Validator Probe",
+    "namespace": "synth",
+    "func": "validatorProbe",
+    "globals": {
+     "count": {
+      "type": "int",
+      "default": 16777215,
+      "min": -16777215,
+      "max": 16777215,
+      "step": 16777215
+     }
+    },
+    "passes": [
+     {
+      "program": "p"
+     }
+    ]
+   },
+   "referenceErrors": []
+  },
+  {
+   "id": "scalar rejects array bound",
+   "def": {
+    "name": "Validator Probe",
+    "namespace": "synth",
+    "func": "validatorProbe",
+    "globals": {
+     "amount": {
+      "type": "float",
+      "min": [
+       0
+      ]
+     }
+    },
+    "passes": [
+     {
+      "program": "p"
+     }
+    ]
+   },
+   "referenceErrors": [
+    "Global 'amount': \"min\" must be a finite number for scalar type 'float'"
    ]
   }
  ]

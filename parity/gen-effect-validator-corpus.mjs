@@ -286,6 +286,23 @@ add('sorted key order probe', (d) => {
     }
 })
 
+function boundary(id, globals, pass = {}) {
+    const { name, namespace, func } = base
+    probes.push({ id, def: { name, namespace, func, globals, passes: [{ program: 'p', ...pass }] } })
+}
+for (const n of [0, -1, 1.5]) {
+    boundary('invalid workgroup count ' + n, {}, { workgroups: [1, n] })
+}
+boundary('workgroup count and uniform', {}, { workgroups: [1, 'width'] })
+for (const [field, value] of [['default', 16777216], ['min', -16777216], ['max', 16777216],
+    ['min', -1.5], ['step', 0], ['step', 0.5], ['step', 16777216]]) {
+    boundary('invalid int ' + field + ' ' + value, { count: { type: 'int', default: 0, [field]: value } })
+}
+boundary('valid int bounds and step', {
+    count: { type: 'int', default: 16777215, min: -16777215, max: 16777215, step: 16777215 },
+})
+boundary('scalar rejects array bound', { amount: { type: 'float', min: [0] } })
+
 // Run the reference over every probe and record the exact error strings.
 const corpus = {
     provenance: {

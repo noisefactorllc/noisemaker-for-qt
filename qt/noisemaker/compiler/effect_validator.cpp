@@ -17,6 +17,7 @@
 
 #include "effect_validator.h"
 
+#include "discrete_int.h"
 #include "enums.h"
 #include "js_number.h"
 
@@ -276,6 +277,10 @@ bool isJsInteger(const QJsonValue& value) {
     if (!value.isDouble()) return false;
     const double d = value.toDouble();
     return std::isfinite(d) && d == std::floor(d);
+}
+
+bool isValidDiscreteIntBound(const QJsonValue& value) {
+    return isJsInteger(value) && std::abs(value.toDouble()) < discrete::kDiscreteIntLimit;
 }
 
 bool isNonEmptyString(const QJsonValue& value) {
@@ -1059,8 +1064,9 @@ void validateDefault(const QJsonObject& spec, Errors& errors, const std::string&
             errors.push_back(label + ": \"default\" must be a finite number");
         }
     } else if (type == QLatin1String("int")) {
-        if (!isFiniteNumber(value) || !isJsInteger(value)) {
-            errors.push_back(label + ": \"default\" must be a finite integer");
+        if (!isValidDiscreteIntBound(value)) {
+            errors.push_back(label + ": \"default\" must be a finite integer with |value| < "
+                             + numToStd(discrete::kDiscreteIntLimit));
         }
     } else if (type == QLatin1String("boolean")) {
         if (!value.isBool()) {
@@ -1136,6 +1142,10 @@ void validateRangeBounds(const QJsonObject& spec, Errors& errors, const std::str
         const QJsonValue value = spec.value(QLatin1String(field));
         if (value.isUndefined()) continue;
         if (isFiniteNumber(value)) {
+            if (type == QLatin1String("int") && !isValidDiscreteIntBound(value)) {
+                errors.push_back(label + ": \"" + field + "\" must be a finite integer with |value| < "
+                                 + numToStd(discrete::kDiscreteIntLimit) + " for type 'int'");
+            }
             if (field[0] == 'm' && field[1] == 'i') { haveMin = true; minVals = {value.toDouble()}; }
             else { haveMax = true; maxVals = {value.toDouble()}; }
         } else if (value.isArray()) {
@@ -1144,7 +1154,10 @@ void validateRangeBounds(const QJsonObject& spec, Errors& errors, const std::str
             for (const QJsonValue& v : arr) {
                 if (!isFiniteNumber(v)) { allFinite = false; break; }
             }
-            if (static_cast<int>(arr.size()) == dims && allFinite) {
+            if (dims == 1) {
+                errors.push_back(label + ": \"" + field + "\" must be a finite number for scalar type '"
+                                 + (type.isEmpty() ? "unknown" : toStd(type)) + "'");
+            } else if (static_cast<int>(arr.size()) == dims && allFinite) {
                 std::vector<double> vals;
                 for (const QJsonValue& v : arr) vals.push_back(v.toDouble());
                 if (field[0] == 'm' && field[1] == 'i') { haveMin = true; minVals = vals; }
@@ -1155,8 +1168,8 @@ void validateRangeBounds(const QJsonObject& spec, Errors& errors, const std::str
                                  + (type.isEmpty() ? "unknown" : toStd(type)) + "'");
             }
         } else {
-            errors.push_back(label + ": \"" + field + "\" must be a finite number or an array of "
-                             + std::to_string(dims) + " finite numbers");
+            errors.push_back(label + ": \"" + field + "\" must be a finite number"
+                             + (dims > 1 ? " or an array of " + std::to_string(dims) + " finite numbers" : ""));
         }
     }
 
@@ -1262,6 +1275,12 @@ void validateGlobals(const QJsonValue& globals, Errors& errors, const ValidatorC
             if (!v.isUndefined() && !isFiniteNumber(v)) {
                 errors.push_back(label + ": \"" + field + "\" must be a finite number");
             }
+        }
+        const QJsonValue step = spec.value(QStringLiteral("step"));
+        if (typeV == QLatin1String("int") && isFiniteNumber(step)
+            && (!isValidDiscreteIntBound(step) || step.toDouble() <= 0)) {
+            errors.push_back(label + ": \"step\" must be a positive integer with value < "
+                             + numToStd(discrete::kDiscreteIntLimit) + " for type 'int'");
         }
         const QJsonValue randChoices = spec.value(QStringLiteral("randChoices"));
         if (!randChoices.isUndefined()) {
@@ -1578,11 +1597,11 @@ void validatePass(const QJsonObject& source, const QJsonObject& pass, int index,
             const QJsonArray arr = workgroups.toArray();
             ok = arr.size() >= 1 && arr.size() <= 3;
             for (const QJsonValue& v : arr) {
-                if (!isFiniteNumber(v) && !isNonEmptyString(v)) { ok = false; break; }
+                if (!(isJsInteger(v) && v.toDouble() >= 1) && !isNonEmptyString(v)) { ok = false; break; }
             }
         }
         if (!ok) {
-            errors.push_back(label + ": \"workgroups\" must be an array of 1-3 numbers or uniform names");
+            errors.push_back(label + ": \"workgroups\" must be an array of 1-3 positive integers or uniform names");
         }
     }
     const QJsonValue storageBuffers = pass.value(QStringLiteral("storageBuffers"));
