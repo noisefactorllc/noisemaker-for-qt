@@ -118,9 +118,6 @@ void testNonFiniteBindings() {
               QStringLiteral("[Number]")),
           "direct NaN keeps its numeric diagnostic and uses the Number identifier");
 
-    // Reference clone() copies structurally (70f83c89), so a let-bound
-    // non-finite keeps its value and the range check then runs on it; the
-    // old JSON round trip read null and skipped the check entirely.
     struct NonFiniteCase {
         const char* expression;
         const char* identifier;
