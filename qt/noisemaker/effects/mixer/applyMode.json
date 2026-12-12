@@ -8,9 +8,13 @@
   ],
   "description": "Apply brightness, hue, or saturation from source B to source A",
   "globals": {
-    "tex": {
+    "blendTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black",
+      "ui": {
+        "category": "input"
+      }
     },
     "mode": {
       "type": "int",
@@ -36,7 +40,7 @@
       "program": "applyMode",
       "inputs": {
         "inputTex": "inputTex",
-        "tex": "tex"
+        "tex": "blendTex"
       },
       "uniforms": {
         "mixAmt": "mix"
@@ -47,5 +51,12 @@
     }
   ],
   "textures": {},
-  "defaultProgram": "search mixer, synth\n\nnoise(seed: 1, ridges: true)\n.write(o0)\n\nperlin()\n.applyMode(tex: read(o0))\n.write(o1)"
+  "defaultProgram": "search mixer, synth\n\nnoise(seed: 1, ridges: true)\n.write(o0)\n\nperlin()\n.applyMode(blendTex: read(o0))\n.write(o1)",
+  "paramAliases": {
+    "tex": "blendTex"
+  },
+  "tiling": "exact",
+  "loopLevel": "exact",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

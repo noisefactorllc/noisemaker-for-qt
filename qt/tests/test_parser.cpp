@@ -1237,6 +1237,17 @@ int main() {
         }
     }
 
+    {
+        const auto program = parseSrc(QStringLiteral("search synth\nsolid(_id: label).write(o0, _id: 7)\n"));
+        const auto chain = program.value(QStringLiteral("plans")).toArray().first().toObject()
+            .value(QStringLiteral("chain")).toArray();
+        const auto label = chain.first().toObject().value(QStringLiteral("kwargs")).toObject().value(QStringLiteral("_id"));
+        const auto target = chain.last().toObject().value(QStringLiteral("_id"));
+        check(label.toObject().value(QStringLiteral("loc")).toObject().value(QStringLiteral("col")).toInt() == 12,
+              "a variable element id points at its expression");
+        check(target.toObject().value(QStringLiteral("loc")).toObject().value(QStringLiteral("col")).toInt() == 34,
+              "a numeric write id points at its expression");
+    }
     if (g_failures == 0) {
         std::printf("ALL PASS (test_parser)\n");
         return 0;

@@ -15,68 +15,34 @@
         "category": "mesh"
       }
     },
-    "offsetX": {
+    "offset": {
+      "step": 0.01,
       "ui": {
-        "label": "mesh offset x",
-        "control": "slider",
+        "label": "mesh offset",
+        "control": "vector3",
         "category": "mesh"
       }
     },
-    "offsetY": {
+    "rotation": {
+      "step": 0.1,
       "ui": {
-        "label": "mesh offset y",
-        "control": "slider",
-        "category": "mesh"
-      }
-    },
-    "offsetZ": {
-      "ui": {
-        "label": "mesh offset z",
-        "control": "slider",
-        "category": "mesh"
-      }
-    },
-    "rotateX": {
-      "step": 1,
-      "ui": {
-        "label": "rotate x",
-        "control": "slider",
+        "label": "rotation",
+        "control": "vector3",
         "category": "view"
       }
     },
-    "rotateY": {
-      "step": 1,
+    "translation": {
+      "step": 0.01,
       "ui": {
-        "label": "rotate y",
-        "control": "slider",
+        "label": "translation",
+        "control": "vector3",
         "category": "view"
       }
     },
-    "rotateZ": {
-      "step": 1,
-      "ui": {
-        "label": "rotate z",
-        "control": "slider",
-        "category": "view"
-      }
-    },
-    "viewScale": {
+    "zoom": {
+      "step": 0.01,
       "ui": {
         "label": "zoom",
-        "control": "slider",
-        "category": "view"
-      }
-    },
-    "posX": {
-      "ui": {
-        "label": "position x",
-        "control": "slider",
-        "category": "view"
-      }
-    },
-    "posY": {
-      "ui": {
-        "label": "position y",
         "control": "slider",
         "category": "view"
       }
@@ -179,5 +145,5 @@
       }
     }
   },
-  "help": "# Mesh Render\n\n**Note:** Mesh rendering is a proof of concept. The mesh loader currently only supports OBJ format.\n\nRenders triangle meshes from mesh surface textures using the triangles draw mode.\n\n## Usage\n\n```\nmeshLoader().meshRender(scale: 1.5, offsetY: -0.5).write(o0)\n```\n\n## Parameters\n\n### Mesh Transform\n| Parameter | Type | Default | Description |\n|-----------|------|---------|-------------|\n| scale | float | 1.0 | Mesh scale factor |\n| offsetX | float | 0.0 | Mesh X translation |\n| offsetY | float | 0.0 | Mesh Y translation |\n| offsetZ | float | 0.0 | Mesh Z translation |\n\n### View\n| Parameter | Type | Default | Description |\n|-----------|------|---------|-------------|\n| rotateX | float | 0.0 | Rotation around X axis (degrees) |\n| rotateY | float | 0.0 | Rotation around Y axis (degrees) |\n| rotateZ | float | 0.0 | Rotation around Z axis (degrees) |\n| viewScale | float | 1.0 | Zoom/scale factor |\n| posX | float | 0.0 | Camera X position |\n| posY | float | 0.0 | Camera Y position |\n\n### Lighting\n| Parameter | Type | Default | Description |\n|-----------|------|---------|-------------|\n| lightDirection | vec3 | 0.5,0.7,0.5 | Light direction |\n| diffuseColor | color | [1.0, 1.0, 1.0] | Diffuse color |\n| diffuseIntensity | float | 0.7 | Diffuse intensity (0.0-2.0) |\n| specularColor | color | [1.0, 1.0, 1.0] | Specular color |\n| specularIntensity | float | 0.3 | Specular intensity (0.0-2.0) |\n| shininess | float | 32.0 | Specular exponent (1.0-256.0) |\n| ambientColor | color | [0.1, 0.1, 0.1] | Ambient color |\n| rimIntensity | float | 0.15 | Rim light intensity (0.0-1.0) |\n| rimPower | float | 3.0 | Rim light falloff exponent (0.5-8.0) |\n\n### Appearance\n| Parameter | Type | Default | Description |\n|-----------|------|---------|-------------|\n| meshColor | color | [0.8, 0.8, 0.8] | Mesh surface color |\n| bgColor | color | [0.1, 0.1, 0.15] | Background color |\n| bgAlpha | float | 1.0 | Background opacity (0.0-1.0) |\n| wireframe | int | solid | Render mode: solid or wireframe |\n\n## Draw Mode\n\nUses `drawMode: \"triangles\"` - vertices are read from mesh textures via `texelFetch` \nin the vertex shader, similar to how `drawMode: \"points\"` works for particle systems.\n\n## Pipeline Integration\n\nTypically used after `meshLoader()`:\n\n```\n// Load and render with transform\nmeshLoader().meshRender(scale: 0.5, rotateY: 30).write(o0)\n```\n\nCan also be chained with filters:\n\n```\nmeshLoader().meshRender().bloom(radius: 0.02).write(o0)\n```\n"
+  "help": "# Mesh Render\n\n**Note:** Mesh rendering is a proof of concept. The mesh loader currently only supports OBJ format.\n\nRenders the triangle mesh that the host uploaded to the `mesh0` mesh surface textures, using the triangles draw mode, viewed orthographically through the program camera.\n\n## Usage\n\n```\nmeshLoader().meshRender(scale: 1.5, offset: vec3(0, -0.5, 0)).write(o0)\n```\n\n## Parameters\n\n### Mesh Transform\n| Parameter | Type | Default | Description |\n|-----------|------|---------|-------------|\n| scale | float | 1.0 | Mesh scale factor |\n| offset | vec3 | 0, 0, 0 | Pre-rotation mesh offset in model space |\n\n### View\n| Parameter | Type | Default | Description |\n|-----------|------|---------|-------------|\n| rotation | vec3 | 0, 0, 0 | Right-handed object rotation about X, then Y, then Z (degrees) |\n| translation | vec3 | 0, 0, 0 | Post-rotation world translation |\n| zoom | float | 1.0 | Orthographic image scale about its centre |\n\n### Lighting\n| Parameter | Type | Default | Description |\n|-----------|------|---------|-------------|\n| lightDirection | vec3 | 0.5, 0.7, 0.5 | Light direction in world space |\n| diffuseColor | color | [1.0, 1.0, 1.0] | Diffuse color |\n| diffuseIntensity | float | 0.7 | Diffuse intensity (0.0-2.0) |\n| specularColor | color | [1.0, 1.0, 1.0] | Specular color |\n| specularIntensity | float | 0.3 | Specular intensity (0.0-2.0) |\n| shininess | int | 32 | Specular exponent (1.0-256.0) |\n| ambientColor | color | [0.1, 0.1, 0.1] | Ambient color |\n| rimIntensity | float | 0.15 | Rim light intensity (0.0-1.0) |\n| rimPower | float | 3.0 | Rim light falloff exponent (0.5-8.0) |\n\n### Appearance\n| Parameter | Type | Default | Description |\n|-----------|------|---------|-------------|\n| meshColor | color | [0.8, 0.8, 0.8] | Mesh surface color |\n| bgColor | color | [0.1, 0.1, 0.15] | Background color |\n| bgAlpha | float | 1.0 | Background opacity (0.0-1.0) |\n| wireframe | int | solid | Render mode: solid or wireframe |\n\n## Draw Mode\n\nUses `drawMode: \"triangles\"` - vertices are read from mesh textures via `texelFetch`\nin the vertex shader, similar to how `drawMode: \"points\"` works for particle systems.\nProjection reads the program camera (`viewMatrix`, `projectionMatrix`, `viewOrthoHeight`,\n`viewNear`, `viewFar`, `viewTanHalfFov`, `aspect`) and fragment lighting tracks the\nprogram camera's view direction.\n\n## Pipeline Integration\n\nmeshRender draws the mesh in `mesh0`, which the host uploads with `loadOBJFromURL()` or `loadOBJFromString()`, or which the demo UI uploads from its mesh picker. It first fills the frame with the background color, so the image from earlier stages does not show.\n\n`meshLoader()` before it is optional. It marks the pipeline for the demo UI mesh picker, and meshRender does not read its output:\n\n```\n// Load and render with transform\nmeshLoader().meshRender(scale: 0.5, rotation: vec3(0, 30, 0)).write(o0)\n```\n\nCan also be chained with filters:\n\n```\nmeshLoader().meshRender().bloom(radius: 0.02).write(o0)\n```\n"
 }

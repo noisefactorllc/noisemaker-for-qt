@@ -52,5 +52,12 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "overlap",
+  "samplingRadius": {
+    "param": "width"
+  },
+  "loopLevel": "exact",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

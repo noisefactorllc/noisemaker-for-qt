@@ -114,7 +114,7 @@
       }
     },
     "repeat": {
-      "step": 0.01,
+      "step": 1,
       "ui": {
         "label": "repeat",
         "control": "slider",

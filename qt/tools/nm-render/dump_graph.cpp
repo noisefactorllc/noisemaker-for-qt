@@ -27,6 +27,7 @@
 #include "data_root.h"
 #include "flag_hooks.h"
 #include "frame_args.h"
+#include "host_controls.h"
 #include "host_meshes.h"
 #include "host_textures.h"
 
@@ -85,13 +86,15 @@ QString readTextFile(const QString& path) {
 // --frames value is honored literally, no feedback-graph auto-detection).
 // Records the context's GL implementation strings in *glInfo (GAP-048),
 // when the caller passes a target.
-QImage renderGraph(const nm::Graph& graph, const QString& dataRoot, QSize size, double time, int frames,
+QImage renderGraph(nm::Graph graph, const QString& dataRoot, QSize size, double time, int frames,
                    const QString& meshPath, const nm::HostTextures& externalTextures,
                    nm::Backend::GlInfo* glInfo = nullptr) {
     nm::Backend backend;
     backend.setup(nullptr, dataRoot, size);
     nm::loadHostMeshes(backend, graph, meshPath);
     nm::loadHostTextures(backend, graph, externalTextures);
+    nm::loadHostControls(backend, graph, dataRoot);
+    nm::PausedCapture::begin(backend, graph, time, frames);
     for (int i = 0; i < frames; ++i) {
         backend.render(graph, time);
     }
@@ -117,6 +120,11 @@ int handleDumpGraph(const QStringList& args) {
         const QJsonObject graphJson = nm::compileGraphJson(src, registry);
         out.insert(QStringLiteral("ok"), true);
         out.insert(QStringLiteral("out"), graphJson);
+    } catch (const nm::CompilationError& e) {
+        out.insert(QStringLiteral("ok"), false);
+        out.insert(QStringLiteral("code"), e.code());
+        out.insert(QStringLiteral("diagnostics"), e.diagnostics());
+        out.insert(QStringLiteral("error"), QString::fromUtf8(e.what()));
     } catch (const std::exception& e) {
         out.insert(QStringLiteral("ok"), false);
         out.insert(QStringLiteral("error"), QString::fromUtf8(e.what()));

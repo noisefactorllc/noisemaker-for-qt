@@ -10,7 +10,8 @@
     "diffuseTex": {
       "ui": {
         "label": "diffuse map",
-        "category": "general"
+        "category": "input",
+        "control": "surface"
       }
     },
     "stateSize": {

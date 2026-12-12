@@ -29,7 +29,7 @@
       "max": 20
     },
     "repeat1": {
-      "type": "float",
+      "type": "int",
       "default": 5,
       "uniform": "repeat1",
       "min": 0,
@@ -55,7 +55,7 @@
       "max": 10
     },
     "repeat2": {
-      "type": "float",
+      "type": "int",
       "default": 8,
       "uniform": "repeat2",
       "min": 0,
@@ -81,8 +81,8 @@
       "max": 20
     },
     "repeat3": {
-      "type": "float",
-      "default": 1.5,
+      "type": "int",
+      "default": 2,
       "uniform": "repeat3",
       "min": 0,
       "max": 5
@@ -206,5 +206,9 @@
       "slot": 5,
       "components": "zw"
     }
-  }
+  },
+  "tiling": "exact",
+  "loopLevel": "exact",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

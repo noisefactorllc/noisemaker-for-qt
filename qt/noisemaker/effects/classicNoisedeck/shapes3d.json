@@ -468,5 +468,9 @@
       "slot": 11,
       "components": "zw"
     }
-  }
+  },
+  "tiling": "none",
+  "tilingReason": "triplanar-maps the full input texture across 3D surface coordinates when texture weight is active",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

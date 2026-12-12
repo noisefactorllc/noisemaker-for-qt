@@ -11,12 +11,20 @@
     "heightTex": {
       "type": "surface",
       "default": "none",
-      "colorModeUniform": "fieldActive"
+      "unset": "chain",
+      "colorModeUniform": "fieldActive",
+      "ui": {
+        "category": "input"
+      }
     },
     "diffuseTex": {
       "type": "surface",
       "default": "none",
-      "colorModeUniform": "diffuseActive"
+      "unset": "own",
+      "colorModeUniform": "diffuseActive",
+      "ui": {
+        "category": "input"
+      }
     },
     "stateSize": {
       "type": "int",
@@ -34,14 +42,14 @@
       "max": 5
     },
     "stride": {
-      "type": "float",
+      "type": "int",
       "default": 15,
       "uniform": "stride",
       "min": 1,
       "max": 50
     },
     "inputWeight": {
-      "type": "float",
+      "type": "int",
       "default": 15,
       "uniform": "inputWeight",
       "min": 0,
@@ -170,12 +178,10 @@
     "global_dla_base_color": {
       "width": {
         "param": "stateSize",
-        "inherit": true,
         "default": 256
       },
       "height": {
         "param": "stateSize",
-        "inherit": true,
         "default": 256
       },
       "format": "rgba8"
@@ -186,7 +192,25 @@
       "format": "rgba16f"
     }
   },
+  "outputXyz": "global_xyz",
+  "outputVel": "global_vel",
+  "outputRgba": "global_rgba",
   "paramAliases": {
     "fieldTex": "heightTex"
-  }
+  },
+  "cooperatingGroups": [
+    {
+      "group": "particles",
+      "role": "reader-writer",
+      "resources": {
+        "global_xyz": "read-write",
+        "global_vel": "read-write",
+        "global_rgba": "read-write"
+      }
+    }
+  ],
+  "tiling": "none",
+  "tilingReason": "reads and writes shared particle state buffers and scatters points",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

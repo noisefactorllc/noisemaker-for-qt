@@ -9,9 +9,13 @@
   ],
   "description": "Recursive grid subdivision with shapes",
   "globals": {
-    "tex": {
+    "colorTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black",
+      "ui": {
+        "category": "input"
+      }
     },
     "mode": {
       "type": "int",
@@ -69,7 +73,10 @@
       "default": 0,
       "uniform": "inputMix",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "input"
+      }
     },
     "speed": {
       "type": "int",
@@ -87,6 +94,9 @@
         "mirror": 0,
         "repeat": 1,
         "clamp": 2
+      },
+      "ui": {
+        "category": "input"
       }
     }
   },
@@ -95,7 +105,7 @@
       "name": "render",
       "program": "subdivide",
       "inputs": {
-        "inputTex": "tex"
+        "inputTex": "colorTex"
       },
       "outputs": {
         "fragColor": "outputTex"
@@ -160,5 +170,12 @@
       "slot": 4,
       "components": "x"
     }
-  }
+  },
+  "paramAliases": {
+    "tex": "colorTex"
+  },
+  "tiling": "none",
+  "tilingReason": "maps the full input image into each subdivided cell",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

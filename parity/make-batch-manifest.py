@@ -80,10 +80,16 @@ def main():
             "frames": args.frames,
         }
         # Optional mesh0 input: the fixture's sidecar OBJ (see run.sh).
-        mesh = args.root / "parity" / "programs" / f"{name}.obj"
+        programs = Path(os.environ.get("NM_PROGRAMS_DIR", args.root / "parity" / "programs"))
+        mesh = programs / f"{name}.obj"
         if mesh.exists():
             entry["mesh"] = str(mesh)
         textures = external_textures(out_dir, name)
+        surfaces = programs / f"{name}.surfaces.json"
+        if surfaces.exists():
+            for surface in json.loads(surfaces.read_text()):
+                key = "global_" + surface
+                textures[key] = str(out_dir / f"{name}.{key}.png")
         if textures:
             entry["externalTextures"] = textures
         entries.append(entry)

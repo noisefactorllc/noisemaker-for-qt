@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QSet>
 #include <QString>
+#include <QSize>
 
 #include "graph.h"
 
@@ -70,6 +71,15 @@ QJsonObject mergeAllPassUniforms(const Graph& graph);
 // here -- callers allocate/cache them (keyed by the `physicalRead()`/
 // `physicalWrite()` strings this class returns) via SurfaceCache; this
 // class only ever manipulates texId-shaped strings.
+struct SimulationPlan {
+    QSet<int> steps;
+    QSet<QString> stateKeys;
+    QSet<QString> stepSurfaces;
+    QSet<QString> drawSurfaces;
+};
+
+SimulationPlan analyzeSimulation(const Graph& graph, QSize size, const QJsonObject& defaults);
+
 class PingPongState {
 public:
     // (Re)computes the hazard set for `graph`. Cheap (a linear scan of the
@@ -89,6 +99,8 @@ public:
     // name, allocating a fresh {A,B} physical-key pair (read=A, write=B)
     // the first time a bare name is ever seen.
     void beginFrame();
+    void startSimulation();
+    void beginPhase(const QSet<QString>& surfaces, bool step);
 
     // Valid only between beginFrame()/endFrame() (or, for the LAST frame
     // rendered, until the next beginFrame() -- endFrame() deliberately does
@@ -125,7 +137,7 @@ public:
     // surfaces toggle read<->write. Does NOT clear the frame-local maps (see
     // physicalRead/physicalWrite doc) -- the next beginFrame() overwrites
     // every hazard bare name's entry before anything reads it again.
-    void endFrame();
+    void endFrame(bool simulation = false);
 
 private:
     struct Binding {
@@ -137,6 +149,9 @@ private:
     QSet<QString> m_feedbackBareNames;
     QSet<QString> m_persistentBareNames;
     QHash<QString, Binding> m_persistent;
+    QHash<QString, Binding> m_stepStart;
+    QHash<QString, Binding> m_drawStart;
+    QSet<QString> m_written;
     QHash<QString, QString> m_frameRead;
     QHash<QString, QString> m_frameWrite;
 };

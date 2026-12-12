@@ -9,9 +9,13 @@
   ],
   "description": "Focus blur using luminance depth map",
   "globals": {
-    "tex": {
+    "depthTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black",
+      "ui": {
+        "category": "input"
+      }
     },
     "depthSource": {
       "type": "int",
@@ -50,12 +54,22 @@
       "program": "focusBlur",
       "inputs": {
         "inputTex": "inputTex",
-        "tex": "tex"
+        "tex": "depthTex"
       },
       "outputs": {
         "fragColor": "outputTex"
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "paramAliases": {
+    "tex": "depthTex"
+  },
+  "tiling": "overlap",
+  "samplingRadius": {
+    "param": "sampleBias"
+  },
+  "loopLevel": "exact",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

@@ -119,5 +119,10 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "supports whole-frame rotation, scale, offset, flip, and radial zoom blur resamples",
+  "loopLevel": "exact",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

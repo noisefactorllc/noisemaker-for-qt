@@ -178,6 +178,7 @@ public:
     // Deprecated parameter aliases for an op: {oldName: newName}. Empty when
     // the effect defines no paramAliases (reference lang/paramAliases.js).
     QJsonObject getParamAliases(const QString& opName) const;
+    QStringList paramAliasOrder(const QString& opName) const;
 
     Enums& enums() { return enums_; }
     const Enums& enums() const { return enums_; }

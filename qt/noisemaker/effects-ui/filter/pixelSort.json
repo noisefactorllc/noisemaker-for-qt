@@ -35,5 +35,5 @@
       }
     }
   },
-  "help": "# pixelSort\n\nPixel sorting glitch effect\n\n## Parameters\n\n| Parameter | Type | Default | Range | Description |\n|-----------|------|---------|-------|-------------|\n| angled | float | 0 | -180-180 | Angle |\n| darkest | boolean | false | - | Darkest First |\n| wrap | int | 0 (mirror) | mirror, repeat, clamp | Edge wrapping mode |\n| alpha | float | 1.0 | 0-1 | Input opacity |\n"
+  "help": "# pixelSort\n\nPixel sorting glitch effect\n\n## Parameters\n\n| Parameter | Type | Default | Range | Description |\n|-----------|------|---------|-------|-------------|\n| angled | int | 0 | -180-180 | Angle |\n| darkest | boolean | false | - | Darkest First |\n| wrap | int | 0 (mirror) | mirror, repeat, clamp | Edge wrapping mode |\n| alpha | float | 1.0 | 0-1 | Input opacity |\n"
 }

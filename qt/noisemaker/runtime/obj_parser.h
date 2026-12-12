@@ -2,9 +2,9 @@
 
 // obj_parser.h -- port of the reference Wavefront OBJ parser
 // (shaders/src/runtime/obj-parser.js). Same accepted syntax, same fan
-// triangulation with reversed winding, same placeholder values for missing
-// or out-of-range indices, and the same smooth-normal computation when the
-// file has no `vn` lines. Numbers follow JavaScript parseFloat/parseInt and
+// triangulation with reversed winding, relative indices, normalized file
+// normals and smoothing for vertices lacking a valid normal.
+// Numbers follow JavaScript parseFloat/parseInt and
 // String.prototype.trim/split(/\s+/) semantics on UTF-16 code units, so a
 // given text produces bit-identical Float32 arrays to the reference.
 
@@ -46,7 +46,7 @@ struct PackedMeshData {
 
 // Parses OBJ text. Never throws: malformed lines, numbers and indices take
 // the reference's fallback values (0 for numbers, (0,0,0) positions,
-// (0,0,1) normals and (0,0) UVs for unresolved indices).
+// computed normals with (0,0,1) fallback and (0,0) UVs for unresolved indices).
 ObjMeshData parseOBJ(const QString& objText);
 
 // Decodes OBJ file bytes as the reference's fetch().text() does (UTF-8,

@@ -140,12 +140,12 @@ void testNonFiniteBindings() {
                   && args(adjusted, 0, 1).value(QStringLiteral("brightness")).toObject()
                          .value(QStringLiteral("value")).isNull(),
               "a non-finite binding stays null under a negative minimum");
-        const auto shape = validate(binding + QStringLiteral("cellNoise(shape: x)"));
-        bool shapeS016 = false;
-        for (const QJsonValue& d : diags(shape)) {
-            if (d.toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S016")) shapeS016 = true;
+        const auto choice = validate(binding + QStringLiteral("noise(type: x)"));
+        bool choiceS016 = false;
+        for (const QJsonValue& d : diags(choice)) {
+            if (d.toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S016")) choiceS016 = true;
         }
-        check(shapeS016, "a non-finite int choice binding emits S016 under 2.x discrete integer rules");
+        check(choiceS016, "a non-finite int choice binding emits S016 under 2.x discrete integer rules");
     }
 
     const auto alias = validate(QStringLiteral("let x = 1 / 0; let y = x; noise().adjust(brightness: y)"));
@@ -417,38 +417,35 @@ int main(int argc, char** argv) {
     // ==================================================================
     {
         const QJsonObject out = validateSrc(
-            QStringLiteral("search classicNoisedeck\nnoise(paletteOffset: vec3(0.1,0.2,0.3)).write(o0)\nrender(o0)\n"));
+            QStringLiteral("search classicNoisedeck\nfractal(paletteOffset: vec3(0.1,0.2,0.3)).write(o0)\nrender(o0)\n"));
         const QJsonArray po = args(out, 0, 0).value(QStringLiteral("paletteOffset")).toArray();
         check(po.size() == 3 && po.at(0).toDouble() == 0.1 && po.at(1).toDouble() == 0.2 && po.at(2).toDouble() == 0.3,
               "vec3(0.1,0.2,0.3) resolves to [0.1,0.2,0.3]");
 
-        const QJsonObject dflt = validateSrc(QStringLiteral("search classicNoisedeck\nnoise().write(o0)\nrender(o0)\n"));
+        const QJsonObject dflt = validateSrc(QStringLiteral("search classicNoisedeck\nfractal().write(o0)\nrender(o0)\n"));
         const QJsonArray poDflt = args(dflt, 0, 0).value(QStringLiteral("paletteOffset")).toArray();
         check(poDflt.size() == 3 && poDflt.at(0).toDouble() == 0.5 && poDflt.at(1).toDouble() == 0.5 && poDflt.at(2).toDouble() == 0.5,
               "paletteOffset defaults to [0.5,0.5,0.5] when omitted");
     }
 
     // ==================================================================
-    // "numeric catch-all" for types outside the 8 explicitly dispatched
-    // ones (vec2/mat3/palette/...): an array default passes through
-    // verbatim; a bare Number override clamps as a SCALAR even though the
-    // default is an array (verified against the oracle: synth.media).
-    // ==================================================================
+    // A malformed vec2 keeps the declared default and emits S002.
     {
         const QJsonObject dflt = validateSrc(QStringLiteral("search synth\nmedia().write(o0)\nrender(o0)\n"));
         const QJsonArray sz = args(dflt, 0, 0).value(QStringLiteral("imageSize")).toArray();
         check(sz.size() == 2 && sz.at(0).toDouble() == 1024.0 && sz.at(1).toDouble() == 1024.0,
-              "vec2-typed imageSize keeps its [1024,1024] array default verbatim (falls through to the numeric resolver)");
+              "vec2-typed imageSize keeps its [1024,1024] array default verbatim");
 
         const QJsonObject scalar = validateSrc(QStringLiteral("search synth\nmedia(imageSize: 5).write(o0)\nrender(o0)\n"));
-        check(args(scalar, 0, 0).value(QStringLiteral("imageSize")).toDouble() == 5.0,
-              "a bare Number override on a vec2-typed param clamps as a SCALAR, not an array");
+        check(args(scalar, 0, 0).value(QStringLiteral("imageSize")).toArray() == sz
+                  && anyDiagCode(scalar, QStringLiteral("S002")),
+              "a scalar cannot replace a vec2 parameter");
     }
 
     // ==================================================================
     // vec2()/vec4() constructor arguments (reference 0553e242):
     // vec2(x, y) on a vec2 parameter sets the written components; a wrong
-    // component count takes the numeric catch-all instead (S002 + default).
+    // component count takes the default with S002.
     // The vec4() leg needs a color-typed param whose default is a
     // 4-component array: the loader registers vec4 globals as `color`
     // (effect_registry.cpp's vec4->color rewrite), so synth.remap's
@@ -562,7 +559,7 @@ int main(int argc, char** argv) {
         const QJsonObject viaRead = validateSrc(QStringLiteral(
             "search mixer, synth\nnoise().blendMode(tex: read(o0), mode: hardLight, mix: 0.5).write(o1)\nrender(o1)\n"));
         check(step(viaRead, 0, 1).value(QStringLiteral("op")).toString() == QStringLiteral("mixer.blendMode"), "blendMode step present");
-        const QJsonObject texArg = args(viaRead, 0, 1).value(QStringLiteral("tex")).toObject();
+        const QJsonObject texArg = args(viaRead, 0, 1).value(QStringLiteral("blendTex")).toObject();
         check(texArg.value(QStringLiteral("kind")).toString() == QStringLiteral("output") && texArg.value(QStringLiteral("name")).toString() == QStringLiteral("o0"),
               "tex: read(o0) resolves to {kind:output,name:o0} (no extra chain step)");
 
@@ -579,7 +576,7 @@ int main(int argc, char** argv) {
               "the inline noise(seed:2) becomes its OWN temp step, allocated before blendMode's");
         const QJsonObject blendStep = chain.at(2).toObject();
         check(blendStep.value(QStringLiteral("op")).toString() == QStringLiteral("mixer.blendMode"), "blendMode is temp index 2");
-        const QJsonObject texObj = blendStep.value(QStringLiteral("args")).toObject().value(QStringLiteral("tex")).toObject();
+        const QJsonObject texObj = blendStep.value(QStringLiteral("args")).toObject().value(QStringLiteral("blendTex")).toObject();
         check(texObj.value(QStringLiteral("kind")).toString() == QStringLiteral("temp") && texObj.value(QStringLiteral("index")).toInt(-1) == 1,
               "tex: noise(seed:2) resolves to {kind:temp,index:1} (points at the inline chain's own step)");
     }
@@ -589,28 +586,22 @@ int main(int argc, char** argv) {
     // namespace (in program order) that registers it
     // ==================================================================
     {
-        const QJsonObject first = validateSrc(QStringLiteral("search classicNoisedeck, synth\nnoise().write(o0)\nrender(o0)\n"));
-        check(step(first, 0, 0).value(QStringLiteral("op")).toString() == QStringLiteral("classicNoisedeck.noise"),
-              "search classicNoisedeck, synth -> bare noise() resolves to classicNoisedeck.noise (first match)");
-
-        const QJsonObject second = validateSrc(QStringLiteral("search synth, classicNoisedeck\nnoise().write(o0)\nrender(o0)\n"));
-        check(step(second, 0, 0).value(QStringLiteral("op")).toString() == QStringLiteral("synth.noise"),
-              "search synth, classicNoisedeck -> bare noise() resolves to synth.noise (order flipped, resolution follows)");
+        nm::EffectRegistry collision;
+        for (const QByteArray& ns : {QByteArray("synth"), QByteArray("filter")}) {
+            collision.registerEffectJson(R"({"namespace":")" + ns + R"(","func":"shared","globals":{},"passes":[]})");
+        }
+        auto resolveFirst = [&](const QString& order) {
+            const QString src = QStringLiteral("search %1\nshared().write(o0)\nrender(o0)\n").arg(order);
+            const auto out = nm::validate(nm::parseKeepingPrivateKeys(nm::lex(src)), collision);
+            return step(out, 0, 0).value(QStringLiteral("op")).toString();
+        };
+        check(resolveFirst(QStringLiteral("synth, filter")) == QStringLiteral("synth.shared"), "first namespace wins");
+        check(resolveFirst(QStringLiteral("filter, synth")) == QStringLiteral("filter.shared"), "reversing search order changes resolution");
     }
 
     // ==================================================================
-    // S006 (starter chain missing write()): the reference's own
-    // isStarterOp bare-name limitation means this NEVER fires for a
-    // normal bare call. It CAN fire through an explicit from()-resolved
-    // namespace, but ONLY at the STATEMENT level: compileChainStatement's
-    // own pre-write S006 check reads the RAW, un-substituted stmt.chain
-    // (so the from()-attached `namespace` survives), whereas
-    // _process_vars (`let x = ...`) checks `substitute(clone(v.expr))` --
-    // and substitute's OWN Chain-rebuilding only copies
-    // {type,name,args,kwargs} onto each mapped element, silently DROPPING
-    // `namespace` in the process. So the identical from()-starter chain
-    // produces S006 as a bare statement but NOT through a `let` binding
-    // (both verified against the live oracle -- this is not a guess).
+    // Explicit from() resolution identifies the starter both directly
+    // and after substitution in a let binding.
     // ==================================================================
     {
         const QJsonObject bare = validateSrc(QStringLiteral("search synth\nsolid(0.1,0.2,0.3)\n"));
@@ -623,9 +614,8 @@ int main(int argc, char** argv) {
               "(compileChainStatement checks the raw, un-substituted chain)");
 
         const QJsonObject viaFromLet = validateSrc(QStringLiteral("search filter\nlet x = from(synth, solid()).noise()\nrender(o0)\n"));
-        check(!anyDiagCode(viaFromLet, QStringLiteral("S006")),
-              "the IDENTICAL chain bound via `let` does NOT produce S006 -- substitute() drops the namespace field "
-              "when rebuilding chain elements, so isStarterOp sees a bare (unnamespaced) name there");
+        check(anyDiagCode(viaFromLet, QStringLiteral("S006")),
+              "substitution preserves the namespace of a from()-resolved starter inside let");
     }
 
     // ==================================================================

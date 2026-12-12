@@ -3,19 +3,6 @@
 // no test framework dependency (matches test_lexer.cpp/test_registry.cpp
 // convention).
 //
-// Every non-obvious numeric fixture here was ground-truthed against the
-// live reference oracle (NM_REFERENCE_ROOT=... node tools/dump-expand.mjs
-// qt/noisemaker/effects <probe>.dsl) BEFORE being hard-coded — see task
-// report "TDD RED/GREEN evidence" for the exact probe commands and their
-// raw output. In particular the define-SORT-ORDER test (classicNoisedeck/
-// noise.json) empirically DISPROVES the task brief's own claim that
-// defines are "sorted by define name" — the live oracle's program suffix
-// is `__COLOR_MODE_6__LOOP_OFFSET_300__METRIC_0__REFRACT_MODE_2__NOISE_TYPE_10`,
-// i.e. REFRACT_MODE before NOISE_TYPE, which is the GLOBAL-name order
-// (colorMode<loopOffset<metric<refractMode<type), not the define-name
-// order (which would put NOISE_TYPE before REFRACT_MODE). See expander.h's
-// file header for the full analysis.
-//
 // RED (before dim.cpp/resources.cpp/expander.cpp/dsl_compiler.cpp
 // existed): this binary failed to link ("undefined symbols: nm::expand,
 // nm::compileGraphJson, ..."). GREEN: all checks below print PASS and the
@@ -369,32 +356,29 @@ int main(int argc, char** argv) {
     testParticleInputs317();
     testStatefulInstances();
     // ======================================================================
-    // Define collection + SORT ORDER (reference/03 §4.5; expander.h file
-    // header "PARITY-CRITICAL DEVIATION FROM THE TASK BRIEF").
-    // Oracle probe: `search classicNoisedeck\nnoise().write(o0)\nrender(o0)`
+    // Use a fixture where global and define names have opposite sort orders.
     // ======================================================================
     {
-        const QString src = QStringLiteral("search classicNoisedeck\nnoise().write(o0)\nrender(o0)\n");
-        const nm::ExpandResult r = expandSrc(src);
-        check(r.errors.isEmpty(), "classicNoisedeck.noise(): no expand errors");
-        const nm::ExpandedPass* p0 = findPass(r, QStringLiteral("_pass_0"));
-        check(p0 != nullptr, "classicNoisedeck.noise(): effect pass 0 exists");
-        if (p0) {
-            check(p0->program == QStringLiteral("node_0_noise__COLOR_MODE_6__LOOP_OFFSET_300__METRIC_0__REFRACT_MODE_2__NOISE_TYPE_10"),
-                  "define suffix is sorted by GLOBAL name (colorMode<loopOffset<metric<refractMode<type), "
-                  "NOT by define name (which would put NOISE_TYPE before REFRACT_MODE) -- oracle-verified");
-            check(p0->uniforms.value(QStringLiteral("type")).toDouble() == 10.0,
-                  "RAW pass.uniforms still carries 'type' (validator pre-fills step.args with EVERY "
-                  "global's default, so the args-processing loop always sees it) -- only the "
-                  "orchestrator's normalize step promotes/removes it");
-        }
+        nm::EffectRegistry local;
+        local.registerEffectJson(R"({
+            "namespace":"synth","func":"orderTest","globals":{
+                "z":{"type":"int","default":10,"define":"A"},
+                "a":{"type":"int","default":6,"define":"Z"}
+            },
+            "passes":[{"program":"orderTest","inputs":{},"outputs":{"fragColor":"outputTex"}}]
+        })");
+        const QString src = QStringLiteral("search synth\norderTest().write(o0)\nrender(o0)\n");
+        const auto ast = nm::parseKeepingPrivateKeys(nm::lex(src));
+        const auto r = nm::expand(nm::validate(ast, local), local);
+        check(r.errors.isEmpty(), "orderTest expands without errors");
+        const auto* p0 = findPass(r, QStringLiteral("_pass_0"));
+        check(p0 && p0->program == QStringLiteral("node_0_orderTest__Z_6__A_10"),
+              "program suffix follows sorted globals even when the define names sort differently");
+        check(p0 && p0->uniforms.value(QStringLiteral("z")).toDouble() == 10.0,
+              "raw passes retain values until define promotion");
     }
 
-    // ======================================================================
-    // Define-vs-uniform routing (brief Step 1's named test): synth.noise
-    // NOISE_TYPE (define, no .uniform) vs colorMode (choices+.uniform,
-    // stays a runtime uniform, no .define). Oracle probe:
-    // `search synth\nnoise(type: simplex, colorMode: mono).write(o0)\nrender(o0)`
+    // Check promotion and a runtime uniform in the pinned noise definition.
     // ======================================================================
     {
         const QString src = QStringLiteral("search synth\nnoise(type: simplex, colorMode: mono).write(o0)\nrender(o0)\n");
@@ -403,20 +387,14 @@ int main(int argc, char** argv) {
         const nm::ExpandedPass* p0 = findPass(r, QStringLiteral("_pass_0"));
         check(p0 != nullptr, "synth.noise: effect pass 0 exists");
         if (p0) {
-            check(p0->program == QStringLiteral("node_0_noise__LOOP_OFFSET_300__NOISE_TYPE_10"),
-                  "synth.noise program suffix: only NOISE_TYPE/LOOP_OFFSET (define-carrying globals) "
-                  "contribute, colorMode does NOT (it has no .define)");
+            check(p0->program == QStringLiteral("node_0_noise__COLOR_MODE_0__LOOP_OFFSET_300__NOISE_TYPE_10"),
+                  "synth.noise uses the color mode, loop offset and noise type in its program key");
             check(p0->uniforms.value(QStringLiteral("type")).toDouble() == 10.0,
                   "raw pass.uniforms['type'] == 10 (simplex) -- present pre-normalization");
-            check(p0->uniforms.value(QStringLiteral("colorMode")).toDouble() == 0.0,
-                  "raw pass.uniforms['colorMode'] == 0 (mono) -- a genuine runtime uniform, "
-                  "resolved via its OWN choices, never define-suffix-relevant");
+            check(p0->uniforms.value(QStringLiteral("colorMode")).toInt(-1) == 0,
+                  "the raw color mode resolves mono before define promotion");
         }
 
-        // End-to-end through the orchestrator's normalize (dsl_compiler.cpp):
-        // 'type'/'loopOffset' must be PROMOTED OUT of uniforms into defines
-        // (by GLOBAL key, per export-graph.mjs normalizePass); 'colorMode'
-        // must REMAIN a plain runtime uniform (no matching defineMap entry).
         try {
             const QJsonObject graph = nm::compileGraphJson(src, registry());
             const QJsonArray passes = graph.value(QStringLiteral("passes")).toArray();
@@ -429,11 +407,10 @@ int main(int argc, char** argv) {
                   "normalized graph: defines.LOOP_OFFSET == 300 (default, promoted)");
             check(!uniforms.contains(QStringLiteral("type")), "normalized graph: uniforms no longer has 'type' (promoted away)");
             check(!uniforms.contains(QStringLiteral("loopOffset")), "normalized graph: uniforms no longer has 'loopOffset'");
-            check(uniforms.contains(QStringLiteral("colorMode")) && uniforms.value(QStringLiteral("colorMode")).toDouble() == 0.0,
-                  "normalized graph: uniforms.colorMode == 0 (mono) -- STAYS a runtime uniform, "
-                  "never promoted (no defineMap entry for it)");
-            check(!defines.contains(QStringLiteral("colorMode")) && !defines.contains(QStringLiteral("COLOR_MODE")),
-                  "normalized graph: defines has no colorMode/COLOR_MODE entry (it isn't a define at all)");
+            check(!uniforms.contains(QStringLiteral("colorMode")) && defines.value(QStringLiteral("COLOR_MODE")).toInt(-1) == 0,
+                  "normalized graph promotes mono to COLOR_MODE");
+            check(uniforms.value(QStringLiteral("hueRotation")).toInt(-1) == 179 && !defines.contains(QStringLiteral("hueRotation")),
+                  "hueRotation remains a runtime uniform");
         } catch (const std::exception& e) {
             check(false, (QStringLiteral("compileGraphJson threw: ") + e.what()).toUtf8().constData());
         }
@@ -522,14 +499,9 @@ int main(int argc, char** argv) {
     }
 
     // ======================================================================
-    // Palette expansion (reference/03 §7). classicNoisedeck.noise()'s
-    // default `palette:2` (1-based) -> PALETTES[1] = fiveG. Distinctive
-    // non-round floats rule out "still just the plain vec3 default"
-    // (paletteOffset/Amp/Freq/Phase/Mode are ALSO independently-declared
-    // vec3/int globals with their OWN, different, defaults).
-    // ======================================================================
+    // Select fiveG explicitly to check palette expansion independently of the effect default.
     {
-        const QString src = QStringLiteral("search classicNoisedeck\nnoise().write(o0)\nrender(o0)\n");
+        const QString src = QStringLiteral("search classicNoisedeck\nfractal(palette: 2).write(o0)\nrender(o0)\n");
         const nm::ExpandResult r = expandSrc(src);
         const nm::ExpandedPass* p0 = findPass(r, QStringLiteral("_pass_0"));
         check(p0 != nullptr, "palette test: effect pass 0 exists");

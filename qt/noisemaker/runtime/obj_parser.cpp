@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -41,9 +42,9 @@ bool isAsciiDigit(QChar c) {
     return c.unicode() >= u'0' && c.unicode() <= u'9';
 }
 
-// JavaScript `value || 0` for a Number: NaN, +0 and -0 all become +0.
+// parseFiniteFloat maps non-finite positions, UVs and signed zero to +0.
 double orZero(double value) {
-    return (std::isnan(value) || value == 0.0) ? 0.0 : value;
+    return (std::isfinite(value) && value != 0.0) ? value : 0.0;
 }
 
 // Decimal digits -> value, saturating far above any array length or
@@ -191,6 +192,12 @@ double jsParseInt(QStringView token) {
 }
 
 // reference `idx >= 0 && idx < array.length` (false for NaN).
+double resolveIndex(QStringView field, std::size_t count) {
+    const double raw = jsParseInt(field);
+    if (!std::isfinite(raw) || raw == 0.0) return -1.0;
+    return raw > 0.0 ? raw - 1.0 : static_cast<double>(count) + raw;
+}
+
 bool indexInRange(double index, std::size_t size) {
     return index >= 0.0 && index < static_cast<double>(size);
 }
@@ -230,11 +237,33 @@ struct PositionKeyHash {
 };
 
 std::uint64_t keyComponentBits(double v) {
-    double rounded = jsRound(v * 10000.0) / 10000.0;
+    double rounded = std::abs(v) >= 1e11 ? v : jsRound(v * 10000.0) / 10000.0;
     if (rounded == 0.0) rounded = 0.0; // -0 prints as "0"
     std::uint64_t bits = 0;
     std::memcpy(&bits, &rounded, sizeof(bits));
     return bits;
+}
+
+using Vec3 = std::array<double, 3>;
+
+constexpr double kNormalEpsilon = 1e-12;
+
+void scaleByLargest(Vec3& vector) {
+    const double largest = std::max({std::abs(vector[0]), std::abs(vector[1]), std::abs(vector[2])});
+    if (largest > 0.0) {
+        for (auto& value : vector) value /= largest;
+    }
+}
+
+std::optional<Vec3> explicitNormal(Vec3 n) {
+    for (double value : n) {
+        if (!std::isfinite(value)) return std::nullopt;
+    }
+    scaleByLargest(n);
+    const double length = std::hypot(n[0], n[1], n[2]);
+    if (length == 0.0) return std::nullopt;
+    for (auto& value : n) value /= length;
+    return n;
 }
 
 struct NormalAccumulator {
@@ -247,7 +276,8 @@ struct NormalAccumulator {
 // stored (v0, v2, v1) order, rounded to Float32 as the reference's
 // Float32Array faceNormals, then averaged over every vertex that shares a
 // rounded position.
-void computeFaceNormals(const std::vector<double>& positions, std::vector<double>& normals) {
+void computeFaceNormals(const std::vector<double>& positions, std::vector<double>& normals,
+                        const std::vector<bool>& hasNormal) {
     const std::size_t vertexCount = positions.size() / 3;
     const std::size_t triangleCount = vertexCount / 3;
 
@@ -257,28 +287,34 @@ void computeFaceNormals(const std::vector<double>& positions, std::vector<double
         const std::size_t i1 = i0 + 3;
         const std::size_t i2 = i0 + 6;
 
-        const double ax = positions[i0], ay = positions[i0 + 1], az = positions[i0 + 2];
-        const double bx = positions[i1], by = positions[i1 + 1], bz = positions[i1 + 2];
-        const double cx = positions[i2], cy = positions[i2 + 1], cz = positions[i2 + 2];
-
-        const double e1x = bx - ax, e1y = by - ay, e1z = bz - az;
-        const double e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
-
-        double nx = e1y * e2z - e1z * e2y;
-        double ny = e1z * e2x - e1x * e2z;
-        double nz = e1x * e2y - e1y * e2x;
-
-        const double len = std::sqrt(nx * nx + ny * ny + nz * nz);
-        if (len > 0.0001) {
-            nx /= len;
-            ny /= len;
-            nz /= len;
-        } else {
-            nx = 0.0;
-            ny = 0.0;
-            nz = 1.0;
+        Vec3 e1, e2;
+        bool overflow = false;
+        for (std::size_t j = 0; j < 3; ++j) {
+            e1[j] = positions[i1 + j] - positions[i0 + j];
+            e2[j] = positions[i2 + j] - positions[i0 + j];
+            overflow |= !std::isfinite(e1[j]) || !std::isfinite(e2[j]);
         }
-
+        // When opposite finite coordinates overflow on subtraction, scale
+        // the triangle first. Scale each edge before the cross product.
+        if (overflow) {
+            double scale = 0;
+            for (std::size_t j = 0; j < 9; ++j) scale = std::max(scale, std::abs(positions[i0 + j]));
+            for (std::size_t j = 0; j < 3; ++j) {
+                const double start = positions[i0 + j] / scale;
+                e1[j] = positions[i1 + j] / scale - start;
+                e2[j] = positions[i2 + j] / scale - start;
+            }
+        }
+        scaleByLargest(e1);
+        scaleByLargest(e2);
+        double nx = e1[1] * e2[2] - e1[2] * e2[1];
+        double ny = e1[2] * e2[0] - e1[0] * e2[2];
+        double nz = e1[0] * e2[1] - e1[1] * e2[0];
+        const double len = std::hypot(nx, ny, nz);
+        if (len <= kNormalEpsilon) continue; // zero contribution to adjacent faces
+        nx /= len;
+        ny /= len;
+        nz /= len;
         faceNormals[tri * 3] = static_cast<float>(nx);
         faceNormals[tri * 3 + 1] = static_cast<float>(ny);
         faceNormals[tri * 3 + 2] = static_cast<float>(nz);
@@ -307,8 +343,8 @@ void computeFaceNormals(const std::vector<double>& positions, std::vector<double
     }
 
     for (NormalAccumulator& acc : accumulators) {
-        const double len = std::sqrt(acc.nx * acc.nx + acc.ny * acc.ny + acc.nz * acc.nz);
-        if (len > 0.0001) {
+        const double len = std::hypot(acc.nx, acc.ny, acc.nz);
+        if (len > kNormalEpsilon) {
             acc.nx /= len;
             acc.ny /= len;
             acc.nz /= len;
@@ -320,6 +356,7 @@ void computeFaceNormals(const std::vector<double>& positions, std::vector<double
     }
 
     for (std::size_t v = 0; v < vertexCount; ++v) {
+        if (hasNormal[v]) continue;
         const NormalAccumulator& acc = accumulators[vertexKey[v]];
         normals[v * 3] = acc.nx;
         normals[v * 3 + 1] = acc.ny;
@@ -339,7 +376,9 @@ std::vector<float> toFloat32(const std::vector<double>& values) {
 
 ObjMeshData parseOBJ(const QString& objText) {
     std::vector<std::array<double, 3>> rawPositions;
-    std::vector<std::array<double, 3>> rawNormals;
+    std::vector<std::optional<Vec3>> rawNormals;
+    std::vector<bool> hasNormal;
+    bool needsNormals = false;
     std::vector<std::array<double, 2>> rawUVs;
 
     std::vector<double> positions;
@@ -353,10 +392,13 @@ ObjMeshData parseOBJ(const QString& objText) {
         } else {
             positions.insert(positions.end(), {0.0, 0.0, 0.0});
         }
-        if (indexInRange(v.vnIdx, rawNormals.size())) {
-            const auto& nrm = rawNormals[static_cast<std::size_t>(v.vnIdx)];
-            normals.insert(normals.end(), nrm.begin(), nrm.end());
+        const auto normal = indexInRange(v.vnIdx, rawNormals.size())
+            ? rawNormals[static_cast<std::size_t>(v.vnIdx)] : std::nullopt;
+        hasNormal.push_back(normal.has_value());
+        if (normal) {
+            normals.insert(normals.end(), normal->begin(), normal->end());
         } else {
+            needsNormals = true;
             normals.insert(normals.end(), {0.0, 0.0, 1.0});
         }
         if (indexInRange(v.vtIdx, rawUVs.size())) {
@@ -376,15 +418,15 @@ ObjMeshData parseOBJ(const QString& objText) {
         qsizetype lineEnd = text.indexOf(u'\n', lineStart);
         if (lineEnd < 0) lineEnd = text.size();
 
-        // rawLine.trim()
+        const auto comment = text.sliced(lineStart, lineEnd - lineStart).indexOf(u'#');
         qsizetype b = lineStart;
-        qsizetype e = lineEnd;
+        qsizetype e = comment < 0 ? lineEnd : lineStart + comment;
         while (b < e && isJsWhitespace(text[b].unicode())) ++b;
         while (e > b && isJsWhitespace(text[e - 1].unicode())) --e;
         const QStringView line = text.sliced(b, e - b);
         lineStart = lineEnd + 1;
 
-        if (line.isEmpty() || line.startsWith(u'#')) continue;
+        if (line.isEmpty()) continue;
 
         // line.split(/\s+/) on a trimmed, non-empty line.
         parts.clear();
@@ -404,7 +446,8 @@ ObjMeshData parseOBJ(const QString& objText) {
         if (cmd == u"v") {
             rawPositions.push_back({numberAt(1), numberAt(2), numberAt(3)});
         } else if (cmd == u"vn") {
-            rawNormals.push_back({numberAt(1), numberAt(2), numberAt(3)});
+            rawNormals.push_back(parts.size() < 4 ? std::nullopt : explicitNormal(
+                {jsParseFloat(parts[1]), jsParseFloat(parts[2]), jsParseFloat(parts[3])}));
         } else if (cmd == u"vt") {
             rawUVs.push_back({numberAt(1), numberAt(2)});
         } else if (cmd == u"f") {
@@ -412,24 +455,21 @@ ObjMeshData parseOBJ(const QString& objText) {
             for (std::size_t i = 1; i < parts.size(); ++i) {
                 // parts[i].split('/'): the first three fields.
                 std::array<QStringView, 3> fields;
-                std::array<bool, 3> present{false, false, false};
                 qsizetype fieldStart = 0;
                 std::size_t fieldIndex = 0;
                 const QStringView part = parts[i];
                 for (qsizetype k = 0; k <= part.size() && fieldIndex < 3; ++k) {
                     if (k == part.size() || part[k] == u'/') {
                         fields[fieldIndex] = part.sliced(fieldStart, k - fieldStart);
-                        present[fieldIndex] = true;
                         ++fieldIndex;
                         fieldStart = k + 1;
                     }
                 }
                 // OBJ indices are 1-based. An absent or empty uv/normal field
                 // is -1 (the reference's `indices[n] ? ... : -1`).
-                const double vIdx = jsParseInt(fields[0]) - 1.0;
-                const double vtIdx = (present[1] && !fields[1].isEmpty()) ? jsParseInt(fields[1]) - 1.0 : -1.0;
-                const double vnIdx = (present[2] && !fields[2].isEmpty()) ? jsParseInt(fields[2]) - 1.0 : -1.0;
-                faceVerts.push_back({vIdx, vtIdx, vnIdx});
+                faceVerts.push_back({resolveIndex(fields[0], rawPositions.size()),
+                                     resolveIndex(fields[1], rawUVs.size()),
+                                     resolveIndex(fields[2], rawNormals.size())});
             }
 
             // Fan triangulation, reversed winding (OBJ CW to OpenGL CCW).
@@ -442,8 +482,8 @@ ObjMeshData parseOBJ(const QString& objText) {
     }
 
     const qsizetype vertexCount = static_cast<qsizetype>(positions.size() / 3);
-    if (rawNormals.empty() && vertexCount > 0) {
-        computeFaceNormals(positions, normals);
+    if (needsNormals) {
+        computeFaceNormals(positions, normals, hasNormal);
     }
 
     ObjMeshData mesh;

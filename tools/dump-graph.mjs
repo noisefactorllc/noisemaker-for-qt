@@ -11,6 +11,8 @@ import { readFileSync, readdirSync } from 'node:fs'
 if (!process.env.NM_REFERENCE_ROOT) { console.error('NM_REFERENCE_ROOT is not set'); process.exit(3) }
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REF = resolve(process.env.NM_REFERENCE_ROOT)
+const { registerEffectAlias } = await import(pathToFileURL(resolve(REF, 'shaders/src/lang/effectAliases.js')).href)
+const { registerParamAliases } = await import(pathToFileURL(resolve(REF, 'shaders/src/lang/paramAliases.js')).href)
 const idx = await import(pathToFileURL(resolve(REF, 'shaders/src/index.js')).href)
 const { compileGraph, registerEffect, registerOp, registerStarterOps, mergeIntoEnums, stdEnums, sanitizeEnumName } = idx
 // normalizeGraph (reference-graph -> backend schema) is defined in this repo's export-graph.mjs.
@@ -68,6 +70,8 @@ for (const rel of rels) {
         return { name: key, type: spec.type === 'vec4' ? 'color' : spec.type, default: spec.default, enum: enumPath, enumPath, min: spec.min, max: spec.max, uniform: spec.uniform, choices: spec.choices }
     })
     registerOp(`${namespace}.${func}`, { name: func, args })
+    if (inst.hidden && inst.deprecatedBy) registerEffectAlias(`${namespace}.${func}`, inst.deprecatedBy)
+    if (inst.paramAliases) registerParamAliases(`${namespace}.${func}`, inst.paramAliases)
     if (isStarterDef(inst)) registerStarterOps([`${namespace}.${func}`])
     const defs = {}
     for (const [key, spec] of Object.entries(inst.globals || {})) if (spec && spec.define) defs[key] = spec.define
@@ -78,7 +82,7 @@ if (Object.keys(allChoices).length) await mergeIntoEnums(allChoices)
 const out = {}
 for (const f of files) {
     try {
-        out[f] = { ok: true, out: normalizeGraph(compileGraph(readFileSync(f, 'utf8')), defineMap) }
+        out[f] = { ok: true, out: normalizeGraph(compileGraph(readFileSync(f, 'utf8')), defineMap, idx.compile) }
     } catch (e) {
         out[f] = { ok: false, error: String(e && e.message || e) }
     }

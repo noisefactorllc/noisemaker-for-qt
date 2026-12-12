@@ -1,7 +1,7 @@
 #pragma once
 
 // async_overlay.h -- the reference Effect.asyncInit contract, ported for the
-// three effects that use it at the pinned reference: filter/fibers,
+// legacy effects with an overlay input: filter/fibers,
 // filter/scratches and filter/strayHair. Each traces worms on the CPU
 // (worm_tracer.h) into a canvas (stroke_canvas.h) and uploads the canvas as
 // its overlayTex.
@@ -70,7 +70,7 @@ struct Graph;
 bool hasAsyncInit(const QString& effectKey);
 
 // The texture names an effect's asyncInit uploads ("overlayTex"). The
-// graph-scoped texture id is `${nodeId}_${name}`, as in the reference.
+// graph-scoped texture id comes from the compiled overlay input.
 QStringList asyncInitTextures(const QString& effectKey);
 
 // The graph-scoped ids of every asyncInit texture in `graph`
@@ -167,7 +167,7 @@ private:
     void startJob(Job& job);
     void retire(std::unique_ptr<Job> job);
 
-    std::unordered_map<QString, Node> m_nodes;  // nodeId -> overlay and trace
+    std::unordered_map<QString, Node> m_nodes;  // state key -> overlay and trace
     std::vector<std::unique_ptr<Job>> m_retired; // cancelled traces, joined when they end
     bool m_background = false;
     std::shared_ptr<FrameGate> m_frameGate;

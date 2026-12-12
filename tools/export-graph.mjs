@@ -48,7 +48,7 @@ const EFFECTS_DIR = join(REFERENCE_ROOT, 'shaders', 'effects')
 // the validator/expander accept, and registerOp so the parser recognises the op.
 // (See shaders/tests/test_canvas_apply_step_params.js loadEffect helper.)
 // ---------------------------------------------------------------------------
-async function bootstrapReference () {
+export async function bootstrapReference () {
   const mod = await import(pathToFileURL(SRC_INDEX).href)
   const {
     compileGraph, registerEffect, registerOp, registerStarterOps,
@@ -112,6 +112,12 @@ async function bootstrapReference () {
       if (!instance.namespace) instance.namespace = namespace
 
       const func = instance.func || name
+      // The live renderer registers a shader entry for each pass program.
+      // Leave the source on disk, as in dump-graph.mjs.
+      instance.shaders ??= {}
+      for (const pass of instance.passes || []) {
+        if (pass.program) instance.shaders[pass.program] ??= {}
+      }
       // Register under every key form the engine may resolve `step.op` by.
       registerEffect(func, instance)
       registerEffect(`${namespace}.${func}`, instance)
@@ -147,6 +153,14 @@ async function bootstrapReference () {
         }
       })
       if (registerOp) registerOp(`${namespace}.${func}`, { name: func, args })
+      if (instance.hidden && instance.deprecatedBy) {
+        const { registerEffectAlias } = await import(pathToFileURL(resolve(REFERENCE_ROOT, 'shaders/src/lang/effectAliases.js')).href)
+        registerEffectAlias(`${namespace}.${func}`, instance.deprecatedBy)
+      }
+      if (instance.paramAliases) {
+        const { registerParamAliases } = await import(pathToFileURL(resolve(REFERENCE_ROOT, 'shaders/src/lang/paramAliases.js')).href)
+        registerParamAliases(`${namespace}.${func}`, instance.paramAliases)
+      }
 
       // Mark generators (no upstream-surface input) as STARTER ops (reference test
       // shaders/tests/test_canvas_apply_step_params.js); else `solid().write(o0)`
@@ -168,7 +182,7 @@ async function bootstrapReference () {
   // Register all collected effect choices as enum members (one async merge).
   if (mergeIntoEnums && Object.keys(allChoices).length) await mergeIntoEnums(allChoices)
 
-  return { compileGraph, defineMap, CanvasRenderer: mod.CanvasRenderer }
+  return { compileGraph, compile: mod.compile, defineMap, CanvasRenderer: mod.CanvasRenderer }
 }
 
 // ---------------------------------------------------------------------------
@@ -280,6 +294,7 @@ function normalizePass (pass, programs, defineMap) {
   // run and double-deposit (matches the same field already captured in
   // tools/convert-definitions.mjs's projectPass for the effect-definition JSON).
   if (pass.conditions !== undefined) out.conditions = pass.conditions
+  if (pass.viewport !== undefined) out.viewport = pass.viewport
   if (pass.clear !== undefined) out.clear = pass.clear
 
   // Metadata.
@@ -287,6 +302,8 @@ function normalizePass (pass, programs, defineMap) {
   out.nodeId = pass.nodeId ?? null
   if (pass.stepIndex !== undefined) out.stepIndex = pass.stepIndex
   if (pass.inheritsVolumeSize !== undefined) out.inheritsVolumeSize = pass.inheritsVolumeSize
+  if (pass.inheritsStateSize !== undefined) out.inheritsStateSize = pass.inheritsStateSize
+  if (pass.stateId !== undefined) out.stateId = pass.stateId
   out.scopedParams = pass.scopedParams || null
   // Pass-level uniform aliases (reference bd773801 expander.js uniformAliases):
   // { shaderUniform: globalName } for a pass fed from a differently named
@@ -309,12 +326,19 @@ function normalizePrograms (programs) {
   return out
 }
 
-export function normalizeGraph (graph, defineMap) {
+export function normalizeGraph (graph, defineMap, compile) {
+  // A serialized integer function loses its closure over the program seed.
+  const seed = compile && /\bseed\b/.test(graph.source) && !graph.shaders ? compile(graph.source).seed : undefined
   const programs = graph.programs || {}
   return {
     id: graph.id,
     source: graph.source,
     renderSurface: graph.renderSurface ?? null,
+    camera: graph.camera,
+    ...(seed !== undefined ? { seed } : {}),
+    ...(graph.elementKeys ? { elementKeys: graph.elementKeys } : {}),
+    stepStateKeys: graph.stepStateKeys,
+    ...(graph.shaders ? { shaders: graph.shaders } : {}),
     passes: (graph.passes || []).map(p => normalizePass(p, programs, defineMap)),
     allocations: mapToObject(graph.allocations),
     textures: mapToObject(graph.textures),
@@ -323,10 +347,10 @@ export function normalizeGraph (graph, defineMap) {
 }
 
 export async function exportGraph (dsl, { portableDefinition } = {}) {
-  const { compileGraph, defineMap, CanvasRenderer } = await bootstrapReference()
+  const { compileGraph, compile, defineMap, CanvasRenderer } = await bootstrapReference()
   if (portableDefinition) await new CanvasRenderer().registerPortableEffect(portableDefinition)
   const graph = compileGraph(dsl)
-  return normalizeGraph(graph, defineMap)
+  return normalizeGraph(graph, defineMap, compile)
 }
 
 // ---------------------------------------------------------------------------

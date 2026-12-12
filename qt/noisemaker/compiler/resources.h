@@ -20,7 +20,7 @@
 // `{outXYZ, outVel, outRGBA}`, and the JSON's OWN key order is NOT already
 // alphabetical for 9 of those 12 — so this is a live, corpus-exercised
 // hazard, not a theoretical one):
-//   - Output allocation happens BEFORE input release within the same pass.
+//   - Output allocation happens BEFORE last-use release within the same pass.
 //   - Allocation/release order within one pass follows the ORIGINAL
 //     declaration order of `pass.outputs`/`pass.inputs` (JS object
 //     insertion order = source JSON text order) — callers MUST populate
@@ -48,6 +48,7 @@ struct PassIO {
     QVector<QString> inputs;
     QVector<QString> outputs;
     QString nodeId = {};
+    QString stateId = {};
 };
 
 struct TexLifetime {

@@ -5,6 +5,7 @@
 #include "obj_parser.h"
 #include "parameters.h"
 #include "../compiler/discrete_int.h"
+#include "../compiler/js_syntax.h"
 #include "../compiler/effect_registry.h"
 #include "../compiler/legacy_1x_store.h"
 #include "pingpong.h"
@@ -761,7 +762,7 @@ QStringList Backend::externalTextureIds(const Graph& graph) {
     for (const Pass& pass : graph.passes) {
         for (auto it = pass.inputs.begin(); it != pass.inputs.end(); ++it) {
             const QString texId = it.value().toString();
-            if (isExternalTextureId(texId) && !ids.contains(texId)) ids.append(texId);
+            if (!graph.textures.contains(texId) && isExternalTextureId(texId) && !ids.contains(texId)) ids.append(texId);
         }
     }
     return ids;
@@ -1137,6 +1138,8 @@ int Backend::applyStepParameterValues(Graph& graph, const EffectRegistry& regist
             const QString specUniform = spec.value(QStringLiteral("uniform")).toString();
             const QString uniformName = specUniform.isEmpty() ? paramName : specUniform;
             if (colorModeControlled.contains(uniformName)) continue;
+            if (!graph.isLegacy1x() && spec.value(QStringLiteral("type")) == QStringLiteral("int")
+                && isFunctionValue(it.value()) && it.value().toObject().contains(QStringLiteral("_ast"))) continue;
             if (!pass.uniforms.contains(uniformName)) {
                 // The pass does not carry the param under its own name; a
                 // differently named shader uniform fed from this global still
@@ -1175,6 +1178,7 @@ int Backend::applyStepParameterValues(Graph& graph, const EffectRegistry& regist
             }
         }
     }
+    if (writes) m_clock.markEdit();
     return writes;
 }
 
@@ -1193,6 +1197,7 @@ void Backend::setUniform(Graph& graph, const QString& name, const QJsonValue& in
         value = detail::clampVolumeSize(value.toDouble(), m_maxTextureSize);
     }
 
+    if (m_globalUniforms.value(name) != value) m_clock.markEdit();
     m_globalUniforms.insert(name, value);
 
     // Legacy classicNoisedeck palette expansion: an integer palette expands into the
@@ -1235,6 +1240,7 @@ double Backend::normalizedLoopTime(double elapsedSeconds, double loopDurationSec
 }
 
 void Backend::syncTime(double time) {
+    m_clock.seek(time);
     m_lastTime = time;
     m_hasTimeReference = true;
 }
@@ -1281,17 +1287,31 @@ void Backend::uploadMidiNoteGrid() {
 QJsonValue Backend::resolveUniformValue(const QJsonValue& value, double normalizedTime,
                                         const QJsonObject& paramSpec,
                                         std::optional<bool> legacy1xOverride) const {
-    if (!isAutomationValue(value)) return value;
-    const double resolved = AutomationEvaluator(m_midiState, m_audioState).evaluate(value.toObject(), normalizedTime, paramSpec);
-    if (paramSpec.value(QStringLiteral("type")).toString() == QStringLiteral("int")) {
-        const bool legacy1x = legacy1xOverride.value_or(m_currentLegacy1x);
+    const bool integer = paramSpec.value(QStringLiteral("type")) == QStringLiteral("int");
+    const bool legacy1x = legacy1xOverride.value_or(m_currentLegacy1x);
+    const auto ast = value.toObject().value(QStringLiteral("_ast")).toObject();
+    const auto type = ast.value(QStringLiteral("type"));
+    const bool frameFunction = integer && !legacy1x && isFunctionValue(value)
+        && (type == QStringLiteral("Ident") || type == QStringLiteral("Func"));
+    double resolved;
+    if (frameFunction) {
+        auto globals = engineUniforms();
+        globals.insert(QStringLiteral("time"), normalizedTime);
+        if (!globals.value("seed").isDouble()) globals.insert("seed", paramSpec.value("integerCallSeed").toDouble());
+        const QString source = ast.value(type == QStringLiteral("Ident") ? QStringLiteral("name") : QStringLiteral("src")).toString();
+        resolved = js::evaluateFrameNumber(source, globals);
+    } else {
+        if (!isAutomationValue(value)) return value;
+        resolved = AutomationEvaluator(m_midiState, m_audioState).evaluate(value.toObject(), normalizedTime, paramSpec);
+    }
+    if (integer) {
         if (legacy1x) {
             return paramSpec.value(QStringLiteral("legacyRound")).toBool(false)
                 ? nm::discrete::jsMathRound(resolved)
                 : resolved;
         }
         const auto coerced = nm::discrete::coerce(
-            resolved, paramSpec.value(QStringLiteral("min")), paramSpec.value(QStringLiteral("max")));
+            resolved, paramSpec.value(QStringLiteral("min")), paramSpec.value(QStringLiteral("max")), true, frameFunction);
         if (!coerced.ok) {
             throw std::range_error(coerced.error.toStdString());
         }
@@ -1947,7 +1967,7 @@ QJsonObject Backend::engineUniforms() const {
     QJsonObject globals = m_globalUniforms;
     globals.insert(QStringLiteral("time"), m_time);
     globals.insert(QStringLiteral("deltaTime"), m_deltaTime);
-    globals.insert(QStringLiteral("frame"), m_frameIndex);
+    globals.insert(QStringLiteral("frame"), m_stepFrame.value_or(m_frameIndex));
     // reference updateGlobalUniforms external-input globals: waveform and
     // spectrum (128 floats each) when the audio state carries them, and the
     // MIDI clock (0 without MIDI state).
@@ -1960,6 +1980,29 @@ QJsonObject Backend::engineUniforms() const {
     globals.insert(QStringLiteral("tileOffset"), QJsonArray{0, 0});
     globals.insert(QStringLiteral("fullResolution"), QJsonArray{m_size.width(), m_size.height()});
     const double aspect = m_size.height() != 0 ? double(m_size.width()) / double(m_size.height()) : 1.0;
+    if (!m_currentLegacy1x) {
+        // Default ViewContext, GL clip space. Match Float32Array rounding
+        // before inverting the diagonal and depth blocks of projection * view.
+        constexpr double nearPlane = 0.1, farPlane = 1000, distance = 5;
+        constexpr double tanHalfFov = 0.5773502691896257;
+        constexpr double nf = 1 / (nearPlane - farPlane);
+        const double x = float((1 / tanHalfFov) / (aspect > 0 ? aspect : 1));
+        const double y = float(1 / tanHalfFov);
+        const double z = float((farPlane + nearPlane) * nf);
+        const double w = float(2 * farPlane * nearPlane * nf);
+        const double depth = float(w - distance * z);
+        const double determinant = z * distance + depth;
+        globals.insert(QStringLiteral("viewMatrix"), QJsonArray{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,-distance,1});
+        globals.insert(QStringLiteral("projectionMatrix"), QJsonArray{x,0,0,0, 0,y,0,0, 0,0,z,-1, 0,0,w,0});
+        globals.insert(QStringLiteral("inverseViewProjection"), QJsonArray{
+            float(1/x),0,0,0, 0,float(1/y),0,0, 0,0,float(distance/determinant),float(1/determinant),
+            0,0,float(-depth/determinant),float(z/determinant)});
+        globals.insert(QStringLiteral("viewPosition"), QJsonArray{0,0,distance});
+        globals.insert(QStringLiteral("viewNear"), nearPlane);
+        globals.insert(QStringLiteral("viewFar"), farPlane);
+        globals.insert(QStringLiteral("viewTanHalfFov"), tanHalfFov);
+        globals.insert(QStringLiteral("viewOrthoHeight"), 2);
+    }
     globals.insert(QStringLiteral("aspect"), aspect);
     globals.insert(QStringLiteral("aspectRatio"), aspect);
     // reference updateGlobalUniforms (pipeline.js, upstream 00fb941c): the
@@ -2090,7 +2133,21 @@ void Backend::bindUniforms(const CompiledProgram& program, const Pass& pass) {
             continue;
         }
         const QJsonObject paramSpec = pass.uniformSpecs.value(it.key()).toObject();
-        const QJsonValue value = resolveUniformValue(it.value(), m_time, paramSpec);
+        QJsonValue value = resolveUniformValue(it.value(), m_time, paramSpec);
+        // Pipeline._withRotationRadians converts only the value submitted to
+        // these shaders. The graph and downstream parameters stay in degrees.
+        if (!m_currentLegacy1x && it.key() == QStringLiteral("rotation")
+            && pass.effectNamespace == QStringLiteral("render")
+            && (pass.func == QStringLiteral("renderLandscape3d") || pass.func == QStringLiteral("pointsRender")
+                || pass.func == QStringLiteral("pointsBillboardRender"))) {
+            const auto radians = [](double degrees) { return degrees * (kTau / 2.0) / 180.0; };
+            if (value.isDouble()) value = radians(value.toDouble());
+            else if (value.isArray()) {
+                QJsonArray angles;
+                for (const auto& component : value.toArray()) angles.append(radians(component.toDouble()));
+                value = angles;
+            }
+        }
         const bool roundInt = !m_currentLegacy1x || paramSpec.value(QStringLiteral("legacyRound")).toBool(false);
         setUniformValue(program.uniformLocations.value(it.key()), program.uniformTypes.value(it.key()), value, roundInt);
     }
@@ -2146,7 +2203,7 @@ QJsonObject Backend::loadEffectUniformLayout(const QString& ns, const QString& f
 // ProgramState._validateValue, and _applyToPipeline writes the converted
 // value into the step's passes, the param's _node_N / _chain_N variant and
 // every pass that carries that variant. The function-valued params
-// (isFunctionValue) are the only ones this changes. A param without a host
+// (isFunctionValue) change here, except for per-frame integers. A param without a host
 // control keeps the object, which binds as WebGL2 binds it: NaN for a float
 // or float vector, 0 for an int or bool (setUniformValue; see backend.h).
 void Backend::resolveFunctionValues(Graph& graph) {
@@ -2171,6 +2228,8 @@ void Backend::resolveFunctionValues(Graph& graph) {
             if ((uniformName == QStringLiteral("volumeSize") && target.inheritsVolumeSize)
                 || (uniformName == QStringLiteral("stateSize") && target.inheritsStateSize)) continue;
             if (!isFunctionValue(target.uniforms.value(uniformName))) continue;
+            if (!m_currentLegacy1x && spec.value(QStringLiteral("type")) == QStringLiteral("int")
+                && !target.scopedParams.contains(uniformName)) continue;
             const QJsonValue resolved = resolveFunctionValue(spec);
             if (resolved.isUndefined()) continue;
             target.uniforms.insert(uniformName, resolved);
@@ -2308,7 +2367,7 @@ void Backend::bindTextures(const Graph& graph, const CompiledProgram& program, c
             handle = m_midiNoteGridTexture;
         } else if (const MeshTexture* mesh = findMeshTexture(texId)) {
             handle = mesh->handle;
-        } else if (isExternalTextureId(texId)) {
+        } else if (!graph.textures.contains(texId) && isExternalTextureId(texId)) {
             // Not supplied by the host yet: default texture, as the
             // reference binds for any id absent from its texture map.
             handle = 0;
@@ -2828,8 +2887,17 @@ void Backend::renderInternal(
     // step crosses the end of the normalized loop.
     double deltaTime = m_hasTimeReference ? t - m_lastTime : 0.0;
     if (deltaTime < 0.0) deltaTime += 1.0;
-    syncTime(t);
-    m_deltaTime = deltaTime;
+    m_mergedUniforms = mergeAllPassUniforms(effectiveGraph);
+    const auto plan = analyzeSimulation(effectiveGraph, m_size, m_mergedUniforms);
+    const bool simulate = !plan.steps.isEmpty();
+    if (!simulate || m_simulationGraph != graph.id) {
+        m_simulationGraph = graph.id;
+        m_clock = SimulationClock{};
+    }
+    const auto tick = simulate ? m_clock.advance(t) : SimulationClock::Tick{};
+    m_lastTime = t;
+    m_hasTimeReference = true;
+    m_deltaTime = simulate ? tick.deltaTime : deltaTime;
 
     // reference Pipeline.initAsyncEffects / checkAsyncRegen: the CPU-traced
     // overlay textures of asyncInit effects, traced to completion before the
@@ -2839,28 +2907,41 @@ void Backend::renderInternal(
 
     m_time = t;
     m_currentRenderSurface = effectiveGraph.renderSurface;
-    m_mergedUniforms = mergeAllPassUniforms(effectiveGraph);
     m_pingpong.syncGraph(effectiveGraph);
     m_pingpong.beginFrame();
     if (m_midiNoteGridTexture != 0) uploadMidiNoteGrid();
 
-    for (const Pass& pass : effectiveGraph.passes) {
-        if (shouldSkipPass(pass)) continue;
-        const int repeatCount = resolveRepeatCount(pass);
-        for (int iter = 0; iter < repeatCount; ++iter) {
-            executePass(effectiveGraph, pass);
-            m_pingpong.updateFrameBindings(pass);
-            if (repeatCount > 1) {
-                // reference §10.6 / godot: adopt EVERY iteration, not only
-                // the last (a preceding non-repeat pass earlier in the same
-                // frame may have left the persistent record stale -- see
-                // pingpong.h adoptIterationBindings doc).
-                m_pingpong.adoptIterationBindings(pass);
+    const auto runPhase = [&](bool step) {
+        for (int i = 0; i < effectiveGraph.passes.size(); ++i) {
+            if (plan.steps.contains(i) != step) continue;
+            const Pass& pass = effectiveGraph.passes[i];
+            if (shouldSkipPass(pass)) continue;
+            const int repeatCount = resolveRepeatCount(pass);
+            for (int iter = 0; iter < repeatCount; ++iter) {
+                executePass(effectiveGraph, pass);
+                m_pingpong.updateFrameBindings(pass);
+                if (!simulate && repeatCount > 1) m_pingpong.adoptIterationBindings(pass);
             }
         }
+    };
+    if (simulate) {
+        if (tick.start) m_pingpong.startSimulation();
+        m_pingpong.beginPhase(plan.drawSurfaces, false);
+        const auto restoreTime = qScopeGuard([&] {
+            m_time = t;
+            m_deltaTime = tick.deltaTime;
+            m_stepFrame.reset();
+        });
+        for (int i = 0; i < tick.count; ++i) {
+            m_pingpong.beginPhase(plan.stepSurfaces, true);
+            m_time = tick.time(i);
+            m_deltaTime = SimulationClock::stepSize;
+            m_stepFrame = tick.firstFrame + i;
+            runPhase(true);
+        }
     }
-
-    m_pingpong.endFrame();
+    runPhase(false);
+    m_pingpong.endFrame(simulate);
     m_gl->glFlush();
     if (const GpuSurface* surface = currentRenderSurface()) {
         if (!presentationTimestamp) {
@@ -2940,6 +3021,7 @@ void Backend::resize(QSize size) {
     // over; the cache recreates each one at the new size on first use.
     m_surfaces->releaseAll();
     m_pingpong = PingPongState();
+    m_clock = SimulationClock{};
     OutputDescriptor descriptor;
     descriptor.width = size.width();
     descriptor.height = size.height();

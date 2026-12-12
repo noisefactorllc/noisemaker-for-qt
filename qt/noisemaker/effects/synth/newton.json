@@ -230,5 +230,8 @@
       "slot": 6,
       "components": "zw"
     }
-  }
+  },
+  "tiling": "exact",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

@@ -34,6 +34,7 @@ actual report.json evidence). Two additions specific to this task:
 import argparse
 import collections
 import json
+import os
 import re
 from pathlib import Path
 
@@ -79,7 +80,7 @@ def explicit_effect_arguments(source, effect):
 
 
 def effect_metadata(root, program):
-    dsl = root / "parity" / "programs" / f"{program}.dsl"
+    dsl = Path(os.environ.get("NM_PROGRAMS_DIR", root / "parity" / "programs")) / f"{program}.dsl"
     effect = None
     source = ""
     if dsl.exists():
@@ -226,7 +227,7 @@ def main():
     if any(row["verdict"] == "FAIL" for row in rows):
         exit_code = 1
 
-    programs_dir = args.root / "parity" / "programs"
+    programs_dir = Path(os.environ.get("NM_PROGRAMS_DIR", args.root / "parity" / "programs"))
     if args.scope:
         universe = set(args.scope.split())
         if not universe <= {path.stem for path in programs_dir.glob("*.dsl")}:

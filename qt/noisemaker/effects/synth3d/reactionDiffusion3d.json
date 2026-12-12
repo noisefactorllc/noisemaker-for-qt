@@ -86,20 +86,31 @@
       "default": false,
       "uniform": "resetState"
     },
-    "source": {
+    "seedVol": {
       "type": "volume",
-      "default": "vol0"
+      "default": "vol0",
+      "unset": "named",
+      "ui": {
+        "category": "input"
+      }
     },
-    "geoSource": {
+    "seedGeo": {
       "type": "geometry",
-      "default": "geo0"
+      "default": "geo0",
+      "unset": "named",
+      "ui": {
+        "category": "input"
+      }
     },
     "weight": {
       "type": "float",
       "default": 0,
       "uniform": "weight",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "input"
+      }
     }
   },
   "passes": [
@@ -108,10 +119,21 @@
       "program": "simulate",
       "inputs": {
         "stateTex": "global_rd_state",
-        "seedTex": "source"
+        "seedTex": "seedVol"
       },
       "outputs": {
         "color": "global_rd_state"
+      },
+      "viewport": {
+        "width": {
+          "param": "volumeSize",
+          "default": 32
+        },
+        "height": {
+          "param": "volumeSize",
+          "power": 2,
+          "default": 1024
+        }
       },
       "repeat": "iterations"
     }
@@ -155,5 +177,13 @@
     }
   },
   "outputTex3d": "global_rd_state",
-  "outputGeo": "geoBuffer"
+  "outputGeo": "geoBuffer",
+  "paramAliases": {
+    "source": "seedVol",
+    "geoSource": "seedGeo"
+  },
+  "tiling": "none",
+  "tilingReason": "reads previous-frame 3D reaction-diffusion state (global_rd_state)",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

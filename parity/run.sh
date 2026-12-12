@@ -46,7 +46,7 @@ for (const [program, shaders] of Object.entries(definition.shaders)) {
   if (!valid(program)) throw Error('invalid portable program name')
   const dir = path.join(process.argv[3], 'shaders', 'effects', definition.namespace, definition.func)
   fs.mkdirSync(dir, { recursive: true })
-  fs.writeFileSync(path.join(dir, program + '.frag'), shaders.glsl)
+  fs.writeFileSync(path.join(dir, program + '.frag'), shaders.fragment ?? shaders.glsl)
   if (shaders.vertex) fs.writeFileSync(path.join(dir, program + '.vert'), shaders.vertex)
 }
 NODE
@@ -55,7 +55,11 @@ else
 fi
 # Optional mesh0 input: the fixture's sidecar OBJ (the golden harness loads
 # the same file; see meshPlan in export-and-render.mjs).
-MESH="$ROOT/parity/programs/$NAME.obj"
+MESH="${NM_PROGRAMS_DIR:-$ROOT/parity/programs}/$NAME.obj"
+if [ "$NAME" = authority-meshRender ]; then
+	MESH="${NM_PROGRAMS_DIR:-$ROOT/parity/out/inputs}/$NAME.obj"
+	[ -s "$MESH" ] || { echo "missing mesh input: $MESH"; exit 2; }
+fi
 MESH_ARGS=()
 [ -f "$MESH" ] && MESH_ARGS=(--mesh "$MESH")
 # Host pixels the reference sampled for each external texture id

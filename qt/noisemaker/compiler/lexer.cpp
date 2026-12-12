@@ -330,22 +330,84 @@ QJsonArray lex(const QString& src) {
             if (at(src, j) == QLatin1Char('=') && at(src, j + 1) == QLatin1Char('>')) {
                 j += 2;
                 while (j < n && (src.at(j) == QLatin1Char(' ') || src.at(j) == QLatin1Char('\t'))) j++;
-                int depth = 0;
+                int scanLine = startLine;
+                int scanCol = startCol + (j - i);
+                int parenDepth = 0;
+                int bracketDepth = 0;
+                int braceDepth = 0;
                 const int exprStart = j;
-                while (j < n) {
-                    const QChar c = src.at(j);
-                    if (c == QLatin1Char('(')) {
-                        depth++;
-                    } else if (c == QLatin1Char(')')) {
-                        if (depth == 0) break;
-                        depth--;
-                    } else if (depth == 0) {
-                        if (c == QLatin1Char(',') || c == QLatin1Char(';') || c == QLatin1Char('\n')
-                            || c == QLatin1Char('}')) {
-                            break;
-                        }
+                const auto advance = [&](QChar c) {
+                    if (c == u'\n') {
+                        scanLine++;
+                        scanCol = 1;
+                    } else {
+                        scanCol++;
                     }
                     j++;
+                };
+                while (j < n) {
+                    const QChar c = src.at(j);
+                    if (c == u'/' && at(src, j + 1) == u'/') {
+                        while (j < n && src.at(j) != u'\n') advance(src.at(j));
+                        continue;
+                    }
+                    if (c == u'/' && at(src, j + 1) == u'*') {
+                        const int commentStart = j;
+                        const int commentLine = scanLine;
+                        const int commentCol = scanCol;
+                        j += 2;
+                        scanCol += 2;
+                        while (j < n && !(src.at(j) == u'*' && at(src, j + 1) == u'/')) advance(src.at(j));
+                        if (j >= n) {
+                            fail(QStringLiteral("L003"),
+                                 QStringLiteral("Unterminated comment at line %1 col %2").arg(commentLine).arg(commentCol),
+                                 commentStart, n);
+                        }
+                        j += 2;
+                        scanCol += 2;
+                        continue;
+                    }
+                    if (c == u'"' || c == u'\'' || c == u'`') {
+                        const int stringStart = j;
+                        const int stringLine = scanLine;
+                        const int stringCol = scanCol;
+                        advance(c);
+                        while (j < n && src.at(j) != c && (c == u'`' || src.at(j) != u'\n')) {
+                            if (src.at(j) == u'\\' && j + 1 < n) {
+                                advance(u'\\');
+                                advance(src.at(j));
+                            } else {
+                                advance(src.at(j));
+                            }
+                        }
+                        if (j >= n || (c != u'`' && src.at(j) == u'\n')) {
+                            fail(QStringLiteral("L002"),
+                                 QStringLiteral("Unterminated string literal at line %1 col %2").arg(stringLine).arg(stringCol),
+                                 stringStart, j);
+                        }
+                        advance(c);
+                        continue;
+                    }
+                    const bool outermost = parenDepth == 0 && bracketDepth == 0 && braceDepth == 0;
+                    if (c == u'(') {
+                        parenDepth++;
+                    } else if (c == u')') {
+                        if (outermost) break;
+                        if (parenDepth > 0) parenDepth--;
+                    } else if (c == u'[') {
+                        bracketDepth++;
+                    } else if (c == u']') {
+                        if (outermost) break;
+                        if (bracketDepth > 0) bracketDepth--;
+                    } else if (c == u'{') {
+                        braceDepth++;
+                    } else if (c == u'}') {
+                        if (outermost) break;
+                        if (braceDepth > 0) braceDepth--;
+                    } else if (outermost && (c == u',' || c == u';' || c == u'\n')) {
+                        break;
+                    }
+                    advance(c);
                 }
                 const QString expr = jsTrim(src.mid(exprStart, j - exprStart));
                 add(TokenType::FUNC, expr, startLine, startCol, j);

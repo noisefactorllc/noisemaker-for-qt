@@ -89,5 +89,8 @@
     }
   },
   "outputTex3d": "inputTex3d",
-  "outputGeo": "screenGeoBuffer"
+  "outputGeo": "screenGeoBuffer",
+  "tiling": "exact",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

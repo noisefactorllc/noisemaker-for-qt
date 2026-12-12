@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 namespace nm {
@@ -279,8 +280,18 @@ void testLiveParameters(nm::EffectRegistry& registry) {
     const QJsonObject intSpec{{QStringLiteral("type"), QStringLiteral("int")}};
     check(nm::convertParameterForUniform(2.5, intSpec, nullptr).toDouble() == 3.0
               && nm::convertParameterForUniform(true, intSpec, nullptr).toInt() == 1
-              && nm::convertParameterForUniform(QStringLiteral("12px"), intSpec, nullptr).toInt() == 12,
-          "int params round numbers, map booleans and parseInt strings");
+              && nm::convertParameterForUniform(QStringLiteral("1.5e1"), intSpec, nullptr).toInt() == 15
+              && nm::convertParameterForUniform(QStringLiteral("0x12"), intSpec, nullptr).toInt() == 18
+              && nm::convertParameterForUniform(QStringLiteral("0O12"), intSpec, nullptr).toInt() == 10
+              && nm::convertParameterForUniform(QStringLiteral(" 0b101 "), intSpec, nullptr).toInt() == 5,
+          "int params round numbers, map booleans and convert complete numeric strings");
+    for (const auto& text : {QStringLiteral("12px"), QStringLiteral(" "), QStringLiteral("16777216"),
+                             QStringLiteral("0x+2"), QStringLiteral("0x0x1"), QStringLiteral("0x-1")}) {
+        bool rejected = false;
+        try { (void)nm::convertParameterForUniform(text, intSpec, nullptr); }
+        catch (const std::range_error&) { rejected = true; }
+        check(rejected, "reject malformed or out-of-range integer input");
+    }
     const QJsonObject boolSpec{{QStringLiteral("type"), QStringLiteral("boolean")}};
     check(nm::convertParameterForUniform(0, boolSpec, nullptr) == QJsonValue(false)
               && nm::convertParameterForUniform(QStringLiteral("x"), boolSpec, nullptr) == QJsonValue(true),
@@ -368,11 +379,11 @@ void testFunctionValues(nm::EffectRegistry& registry) {
          "a boolean arrow function renders as true"},
         {"search synth, filter\nnoise(octaves: () => 9, seed: () => seed + 1, speed: () => time)"
          ".blur(radiusX: () => time % 10, radiusY: () => 3).write(o0)\nrender(o0)",
-         "search synth, filter\nnoise().blur().write(o0)\nrender(o0)", 1,
-         "numeric arrow functions render as their defaults"},
+         "search synth, filter\nnoise(octaves: 8, seed: 1, speed: 0).blur(radiusX: 0, radiusY: 3).write(o0)\nrender(o0)", 1,
+         "integer arrow functions round and clamp at render time"},
         {"search synth\nnoise(octaves: frame, ridges: time, seed: time).write(o0)\nrender(o0)",
-         "search synth\nnoise(ridges: true).write(o0)\nrender(o0)", 1,
-         "bare state values render as the defaults and true"},
+         "search synth\nnoise(octaves: 1, ridges: true, seed: 1).write(o0)\nrender(o0)", 1,
+         "bare frame and time integers clamp while boolean control stays true"},
         {"search synth\ncellularAutomata(seed: 1, zoom: () => 8).write(o0)\nrender(o0)",
          "search synth\ncellularAutomata(seed: 1, zoom: 32).write(o0)\nrender(o0)", 4,
          "a chain-scoped function value (zoom_chain_0) renders as the default"},
@@ -390,7 +401,7 @@ void testFunctionValues(nm::EffectRegistry& registry) {
               c.description);
     }
 
-    // A param without a host control keeps the object, which binds as 0.
+    // A hidden integer has no host control to overwrite the expression.
     nm::Backend backend;
     backend.setup(nullptr, kDataRoot, QSize(32, 32));
     const nm::Graph hidden =
@@ -398,12 +409,9 @@ void testFunctionValues(nm::EffectRegistry& registry) {
     for (int i = 0; i < 4; ++i) backend.render(hidden, 0.25);
     check(nm::isFunctionValue(hidden.passes.first().uniforms.value(QStringLiteral("seed"))),
           "render() resolves a copy; the caller's graph keeps the compiled value");
-    nm::Backend zeroBackend;
-    zeroBackend.setup(nullptr, kDataRoot, QSize(32, 32));
-    nm::Graph zero = hidden;
-    zeroBackend.setUniform(zero, QStringLiteral("seed"), 0);
-    for (int i = 0; i < 4; ++i) zeroBackend.render(zero, 0.25);
-    check(backend.readSurface() == zeroBackend.readSurface(), "a function value without a host control binds as 0");
+    check(backend.readSurface() == renderFrames(registry,
+        "search synth\ncellularAutomata(seed: 3, zoom: 1).write(o0)\nrender(o0)", 4),
+        "hidden integer function binds the evaluated seed");
 
     // A live parameter update replaces the function value.
     nm::Backend live;

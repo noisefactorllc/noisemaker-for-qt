@@ -2,6 +2,7 @@
 
 #include <QSet>
 #include <QRegularExpression>
+#include <utility>
 
 namespace nm {
 
@@ -18,9 +19,10 @@ QMap<QString, QString> buildInputAliases(const QVector<PassIO>& passes) {
     for (int i = 0; i < passes.size(); ++i) {
         const PassIO& pass = passes.at(i);
         if (pass.nodeId.isEmpty()) continue;
+        const QString& owner = pass.stateId.isEmpty() ? pass.nodeId : pass.stateId;
         for (const QString& id : pass.inputs) {
             if (written.contains(id) || aliases.contains(id)) continue;
-            if (id != pass.nodeId + QStringLiteral("_inputTex") && id != pass.nodeId + QStringLiteral("_inputColor")) continue;
+            if (id != owner + QStringLiteral("_inputTex") && id != owner + QStringLiteral("_inputColor")) continue;
             QString upstream;
             for (int j = i - 1; j >= 0 && upstream.isEmpty(); --j) {
                 for (const QString& output : passes.at(j).outputs) {
@@ -90,12 +92,13 @@ QMap<QString, QString> allocateResources(const QVector<PassIO>& passes) {
             }
         }
 
-        // 2. Release inputs (last uses), in declaration order. A pass may read one texture
-        // under several names (lighting's inputTex and heightMap); release it once, or its
-        // slot is handed to two textures that are live together.
+        // The reference releases resolved inputs then outputs, including
+        // outputs with no downstream reader. A shared slot is freed once.
+        QVector<QString> touched;
+        for (const QString& input : pass.inputs) touched.append(aliases.value(input, input));
+        touched.append(pass.outputs);
         QSet<QString> released;
-        for (const QString& inputId : pass.inputs) {
-            const QString texId = aliases.value(inputId, inputId);
+        for (const QString& texId : std::as_const(touched)) {
             if (released.contains(texId)) continue;
             released.insert(texId);
             if (isGlobal(texId)) continue;

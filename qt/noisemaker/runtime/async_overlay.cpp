@@ -344,15 +344,22 @@ std::vector<std::uint8_t> generateAsyncOverlay(const QString& effectKey, QSize s
     return canvas.unpremultipliedRgba8();
 }
 
+static QStringList overlayInputs(const Pass& pass) {
+    QStringList ids;
+    for (const QString& name : asyncInitTextures(pass.effectKey)) {
+        const auto id = pass.inputs.value(name).toString();
+        if (!id.isEmpty() && id != QStringLiteral("none")) ids.append(id);
+    }
+    return ids;
+}
+
 QStringList asyncOverlayTextureIds(const Graph& graph) {
     QStringList ids;
     QSet<QString> seen;
     for (const Pass& pass : graph.passes) {
         if (pass.effectKey.isEmpty() || pass.nodeId.isEmpty() || seen.contains(pass.nodeId)) continue;
         seen.insert(pass.nodeId);
-        for (const QString& name : asyncInitTextures(pass.effectKey)) {
-            ids.append(pass.nodeId + QLatin1Char('_') + name);
-        }
+        ids.append(overlayInputs(pass));
     }
     return ids;
 }
@@ -590,19 +597,19 @@ int AsyncOverlays::sync(Backend& backend, const Graph& graph, QSize size, const 
         seen.insert(pass.nodeId);
         if (!hasAsyncInit(pass.effectKey) || size.width() <= 0 || size.height() <= 0) continue;
 
-        QStringList textureIds;
+        const QStringList textureIds = overlayInputs(pass);
+        if (textureIds.isEmpty()) continue;
         bool hostSupplied = false;
-        for (const QString& name : asyncInitTextures(pass.effectKey)) {
-            const QString texId = pass.nodeId + QLatin1Char('_') + name;
-            textureIds.append(texId);
+        for (const auto& texId : textureIds) {
             if (backend.hostSuppliesTexture(texId)) hostSupplied = true;
         }
         // A host texture for the node's overlay takes precedence (backend.h).
         if (hostSupplied) continue;
 
-        current.insert(pass.nodeId);
+        const QString& key = pass.stateId.isEmpty() ? pass.nodeId : pass.stateId;
+        current.insert(key);
         const QJsonObject params = asyncInitParams(pass.effectKey, pass.uniforms, globalUniforms);
-        Node& node = m_nodes[pass.nodeId];
+        Node& node = m_nodes[key];
         bool uploaded = !node.textureIds.isEmpty();
         for (const QString& texId : textureIds) uploaded = uploaded && backend.hasGeneratedTexture(texId);
         const bool upToDate = uploaded && !node.placeholder && node.effectKey == pass.effectKey

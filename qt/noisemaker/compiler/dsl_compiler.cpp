@@ -15,6 +15,7 @@
 #include <QStringList>
 
 #include <cmath>
+#include <limits>
 #include <cstdint>
 #include <stdexcept>
 
@@ -205,7 +206,8 @@ QJsonObject normalizePass(const ExpandedPass& pass, const QJsonObject& defineMap
                 if (v.isBool()) {
                     coerced = QJsonValue(v.toBool() ? 1 : 0);
                 } else {
-                    const double number = v.toDouble();
+                    // Number(object) produces NaN, serialized as null by the graph exporter.
+                    const double number = v.isObject() ? std::numeric_limits<double>::quiet_NaN() : v.toDouble();
                     coerced = std::isfinite(number) ? QJsonValue(std::trunc(number)) : QJsonValue(QJsonValue::Null);
                 }
                 defines.insert(defineName, coerced);
@@ -223,12 +225,14 @@ QJsonObject normalizePass(const ExpandedPass& pass, const QJsonObject& defineMap
     if (!pass.blend.isUndefined()) out.insert(QStringLiteral("blend"), pass.blend);
     if (!pass.repeat.isUndefined()) out.insert(QStringLiteral("repeat"), pass.repeat);
     if (!pass.conditions.isUndefined()) out.insert(QStringLiteral("conditions"), pass.conditions);
+    if (!pass.viewport.isUndefined()) out.insert(QStringLiteral("viewport"), pass.viewport);
     // `clear` is never produced by this Expander (reference/03 survey —
     // the reference expander.js itself never sets pass.clear either).
 
     out.insert(QStringLiteral("effectKey"), pass.effectKey.isUndefined() ? QJsonValue(QJsonValue::Null) : pass.effectKey);
     out.insert(QStringLiteral("nodeId"), pass.nodeId.isUndefined() ? QJsonValue(QJsonValue::Null) : pass.nodeId);
     if (!pass.stepIndex.isUndefined()) out.insert(QStringLiteral("stepIndex"), pass.stepIndex);
+    if (!pass.stateId.isEmpty()) out.insert(QStringLiteral("stateId"), pass.stateId);
     if (pass.inheritsVolumeSize) out.insert(QStringLiteral("inheritsVolumeSize"), true);
     if (pass.inheritsStateSize) out.insert(QStringLiteral("inheritsStateSize"), true);
     out.insert(QStringLiteral("scopedParams"), pass.scopedParams.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(pass.scopedParams));
@@ -405,6 +409,7 @@ QJsonObject compileGraphJson(const QString& source, EffectRegistry& registry,
     for (const ExpandedPass& p : expanded.passes) {
         PassIO io;
         io.nodeId = p.nodeId.toString();
+        io.stateId = p.stateId;
         io.inputs.reserve(p.inputs.size());
         for (const auto& kv : p.inputs) io.inputs.append(kv.second);
         io.outputs.reserve(p.outputs.size());
@@ -420,8 +425,16 @@ QJsonObject compileGraphJson(const QString& source, EffectRegistry& registry,
     const QJsonObject textures = extractTextureSpecs(expanded.passes, expanded.textureSpecs);
     const QString id = hashSource(source);
 
-    return normalizeGraph(id, source, expanded.renderSurface, expanded.passes, allocations, textures,
+    QJsonObject graph = normalizeGraph(id, source, expanded.renderSurface, expanded.passes, allocations, textures,
                            expanded.programs, activeRegistry->defineMap(), shadersRequested, resolvedEdition);
+    graph.insert(QStringLiteral("camera"), QJsonObject{
+        {"source", "default"}, {"bound", QJsonArray{}},
+        {"fields", QJsonObject{{"pos", QJsonArray{0, 0, 5}}, {"target", QJsonArray{0, 0, 0}}, {"up", QJsonArray{0, 1, 0}},
+                               {"fov", 60}, {"height", 2}, {"near", 0.1}, {"far", 1000}}}});
+    graph.insert(QStringLiteral("seed"), validated.value(QStringLiteral("seed")));
+    if (!expanded.elementKeys.isEmpty()) graph.insert(QStringLiteral("elementKeys"), expanded.elementKeys);
+    graph.insert(QStringLiteral("stepStateKeys"), expanded.stepStateKeys);
+    return graph;
 }
 
 nm::Graph compileGraph(const QString& source, EffectRegistry& registry,

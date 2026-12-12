@@ -137,7 +137,7 @@ int main(int argc, char** argv) {
     const QString dirPath = dir.path();
 
     auto renderDsl = [&](const QString& name, const QString& dsl, const QSize& size, int frames,
-                         const QStringList& externalTextures, QImage* out, QString* message) -> bool {
+                         const QStringList& externalTextures, QImage* out, QString* message, double time = 0.0) -> bool {
         const QString dslPath = QString("%1/%2.dsl").arg(dirPath, name);
         const QString outPath = QString("%1/%2.png").arg(dirPath, name);
         {
@@ -149,6 +149,7 @@ int main(int argc, char** argv) {
                             QString("%1x%2").arg(size.width()).arg(size.height()),
                             QStringLiteral("--out"), outPath,
                             QStringLiteral("--frames"), QString::number(frames)};
+        if (time != 0.0) args << QStringLiteral("--time") << QString::number(time);
         for (const QString& t : externalTextures) args << QStringLiteral("--external-texture") << t;
         QProcess process;
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
@@ -170,6 +171,59 @@ int main(int argc, char** argv) {
         return true;
     };
 
+    // These camera-free programs also run against the reference in the
+    // pixel sweep. Exercise the native DSL route with the same inputs.
+    {
+        const auto checkVisible = [&](const QString& name, const QString& dsl, const QStringList& inputs) {
+            QImage frame;
+            QString message;
+            if (!renderDsl(name, dsl, QSize(256, 256), 8, inputs, &frame, &message, 0.25)) {
+                check(false, name + ": " + message);
+                return;
+            }
+            bool colored = false, horizontal = false, vertical = false;
+            for (int y = 0; y < frame.height(); ++y) {
+                for (int x = 0; x < frame.width(); ++x) {
+                    const auto p = frame.pixel(x, y);
+                    if (!qAlpha(p) || qGreen(p) - qRed(p) <= 64) continue;
+                    colored = true;
+                    horizontal |= qAbs(qGreen(p) - qGreen(frame.pixel(frame.width() - 1 - x, y))) > 32;
+                    vertical |= qAbs(qGreen(p) - qGreen(frame.pixel(x, frame.height() - 1 - y))) > 32;
+                }
+            }
+            check(colored && horizontal && vertical, name + ": visible color varies under both reflections");
+        };
+        checkVisible("coverage-heightGrid", QStringLiteral(
+            "search synth, points, render\n"
+            "testPattern(pattern: gradient).write(o1)\n"
+            "testPattern(pattern: colorBars).write(o2)\n"
+            "noise(seed: 1).pointsEmit(stateSize: x64)\n"
+            "  .heightGrid(heightTex: read(o1), diffuseTex: read(o2), gridScale: 80, heightScale: 25)\n"
+            "  .pointsBillboardRender(viewMode: perspective, pointSize: 2, density: 100).write(o0)\n"
+            "render(o0)"), {});
+
+        // test_heightmap_landscape.mjs, in texture row order.
+        QImage height(4, 2, QImage::Format_RGB32);
+        const int ramp[] = {0, 64, 128, 255};
+        const QRgb colors[] = {qRgb(255, 0, 0), qRgb(0, 255, 0), qRgb(0, 0, 255), qRgb(255, 255, 255)};
+        for (int x = 0; x < height.width(); ++x) {
+            height.setPixel(x, 0, qRgb(ramp[x], ramp[x], ramp[x]));
+            height.setPixel(x, 1, colors[x]);
+        }
+        QImage texel(2, 1, QImage::Format_RGB32);
+        texel.setPixel(0, 0, qRgb(0, 255, 255));
+        texel.setPixel(1, 0, qRgb(0, 0, 0));
+        const auto heightPath = dir.filePath("height.png");
+        const auto texelPath = dir.filePath("texel.png");
+        check(height.save(heightPath) && texel.save(texelPath), "write the height and color inputs");
+        checkVisible("authority-landscape", QStringLiteral(
+            "search synth3d, render\n"
+            "heightmap3d(heightTex: read(o1), colorTex: read(o2), volumeSize: x16, heightScale: 1)\n"
+            "  .renderLandscape3d(bgColor: #ffffff).write(o0)\n"
+            "render(o0)"), {"global_o1=" + heightPath, "global_o2=" + texelPath});
+    }
+
+    // Keep the original 1.x poses and their measured shape and edge assertions.
     const QString referenceDsl =
         QStringLiteral("search synth\ntestPattern(pattern: uvMap).write(o0)\nrender(o0)");
 
@@ -195,7 +249,7 @@ int main(int argc, char** argv) {
             for (const auto& shape : frames) {
                 const QSize size(shape.width, shape.height);
                 const QString dsl = QString(
-                    "search synth, points, render\n"
+                    "search synth, points, render\nshaders 1\n"
                     "testPattern(pattern: uvMap).write(o1)\n"
                     "solid(color: #ffffff).pointsEmit(stateSize: %1)"
                     ".heightGrid(gridScale: %2, heightScale: 0, diffuseTex: read(o1))"
@@ -262,7 +316,7 @@ int main(int argc, char** argv) {
                 continue;
             }
             const QString dsl = QString(
-                "search synth, synth3d, render\n"
+                "search synth, synth3d, render\nshaders 1\n"
                 "heightmap3d(heightTex: solid(color: #ffffff), tex: testPattern(pattern: uvMap),"
                 " volumeSize: x16, heightScale: 1)\n"
                 "  .renderLandscape3d(viewMode: perspective, rotateX: 1.5708, posZ: %1,"
@@ -342,7 +396,7 @@ int main(int argc, char** argv) {
         };
         for (const auto& cliff : cliffs) {
             const QString dsl = QString(
-                "search synth, filter, synth3d, render\n"
+                "search synth, filter, synth3d, render\nshaders 1\n"
                 "testPattern(pattern: uvMap).channel(channel: %1)"
                 ".threshold(level: %2, sharpness: 0.01).write(o1)\n"
                 "heightmap3d(heightTex: read(o1), tex: solid(color: #ffffff), volumeSize: x16,"
@@ -409,7 +463,7 @@ int main(int argc, char** argv) {
         QImage measured;
         QString message;
         const QString measuredDsl = QStringLiteral(
-            "search synth, synth3d, render\n"
+            "search synth, synth3d, render\nshaders 1\n"
             "noise(scaleX: 90, scaleY: 90, colorMode: mono, speed: 0).write(o1)\n"
             "gradient(type: fourCorners, color1: #006e94, color2: #24e4ff,"
             " color3: #bcff46, color4: #efffff).write(o2)\n"

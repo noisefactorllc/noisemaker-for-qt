@@ -18,13 +18,7 @@
 // order; `Object.entries(compileTimeDefines)` (which builds the program-
 // cache-key suffix) then iterates in JS's insertion order = global-name-
 // sorted order, NOT define-name-sorted order. These two orders genuinely
-// DIFFER for real, corpus-relevant effects — e.g.
-// classicNoisedeck/noise.json's globals sorted give
-// [colorMode,loopOffset,metric,refractMode,type], i.e. defines order
-// [COLOR_MODE,LOOP_OFFSET,METRIC,REFRACT_MODE,NOISE_TYPE] — REFRACT_MODE
-// before NOISE_TYPE, the OPPOSITE of a define-name sort (verified directly
-// against qt/noisemaker/effects/classicNoisedeck/noise.json; TD's own
-// expander.py independently documents the identical finding). This port
+// DIFFER for effects with multiple defines. This port
 // sorts by GLOBAL name (matching the reference exactly); see expander.cpp
 // `collectDefines()`.
 //
@@ -124,6 +118,7 @@ struct ExpandedPass {
     QJsonValue effectKey = QJsonValue(QJsonValue::Undefined);       // undefined for blit
     QJsonValue effectFunc = QJsonValue(QJsonValue::Undefined);      // undefined for blit (normalizer supplies 'blit')
     QJsonValue effectNamespace = QJsonValue(QJsonValue::Undefined); // undefined for blit; JSON null if effectDef.namespace unset
+    QString stateId;
     QJsonValue nodeId = QJsonValue(QJsonValue::Undefined);          // undefined ONLY for the final-chain blit
     QJsonValue stepIndex = QJsonValue(QJsonValue::Undefined);       // undefined ONLY for the final-chain blit
 
@@ -155,6 +150,9 @@ struct ExpandResult {
     // Per-step external texture bindings ({textureId, uniform, stepIndex, effect}), one per
     // texture id, so hosts can enumerate media texture ids (reference expander mediaSteps).
     QJsonArray mediaSteps;
+    QJsonObject elementKeys;
+    QJsonObject stepStateKeys;
+    QJsonArray cooperatingBindings;
 };
 
 // Expands `validated` (nm::validate()'s output: {plans, diagnostics,

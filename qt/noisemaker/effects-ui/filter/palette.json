@@ -41,5 +41,5 @@
       }
     }
   },
-  "help": "# palette\n\nApply cosine color palettes based on luminance\n\n## Parameters\n\n| Parameter | Type | Default | Range | Description |\n|-----------|------|---------|-------|-------------|\n| index | member | palette.afterimage | - | Palette |\n| rotation | int | none | none/fwd/back | Rotation |\n| offset | float | 0 | 0-100 | Offset |\n| repeat | int | 1 | 1-10 | Repeat |\n| alpha | float | 1 | 0-1 | Alpha |\n"
+  "help": "# palette\n\nApply cosine color palettes based on luminance\n\n## Parameters\n\n| Parameter | Type | Default | Range | Description |\n|-----------|------|---------|-------|-------------|\n| index | member | palette.afterimage | - | Palette |\n| rotation | int | none | none/fwd/back | Rotation |\n| offset | int | 0 | 0-100 | Offset |\n| repeat | int | 1 | 1-10 | Repeat |\n| alpha | float | 1 | 0-1 | Alpha |\n"
 }

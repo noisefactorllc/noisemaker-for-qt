@@ -23,6 +23,7 @@
 
 #include "data_root.h"
 #include "flag_hooks.h"
+#include "host_controls.h"
 #include "host_meshes.h"
 
 #include "../../noisemaker/runtime/backend.h"
@@ -123,10 +124,11 @@ int handleSamples(const QStringList& args) {
     }
 
     try {
-        const nm::Graph graph = loadGraphFile(graphPath);
+        nm::Graph graph = loadGraphFile(graphPath);
         nm::Backend backend;
         backend.setup(nullptr, nm::resolveDataRoot(), size);
         nm::loadHostMeshes(backend, graph, meshPath);
+        nm::loadHostControls(backend, graph, nm::resolveDataRoot());
         const nm::Backend::GlInfo glInfo = backend.glInfo();
 
         static const double kDeltaTime = 1.0 / 600.0;

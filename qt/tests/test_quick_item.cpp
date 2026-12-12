@@ -358,7 +358,7 @@ void testBackgroundOverlay() {
     int requests = 0;
     QObject::connect(scene.control(), &QQuickRenderControl::renderRequested, [&] { ++requests; });
     QObject::connect(scene.control(), &QQuickRenderControl::sceneChanged, [&] { ++requests; });
-    const QString fibers = QStringLiteral("search filter, synth\nsolid(color: #000000).fibers(density: 1).write(o0)\nrender(o0)");
+    const QString fibers = QStringLiteral("search filter, synth\nshaders 1\nsolid(color: #000000).fibers(density: 1).write(o0)\nrender(o0)");
     item->setProgram(fibers);
     item->setRunning(false);
     item->setTime(0.25);

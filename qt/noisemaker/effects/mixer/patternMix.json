@@ -9,9 +9,13 @@
   ],
   "description": "Mix inputs using geometric patterns",
   "globals": {
-    "tex": {
+    "blendTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black",
+      "ui": {
+        "category": "input"
+      }
     },
     "invert": {
       "type": "int",
@@ -36,7 +40,18 @@
         "spiral": 6,
         "stripes": 7,
         "triangularGrid": 8
-      }
+      },
+      "displayOrder": [
+        "checkerboard",
+        "concentricRings",
+        "dots",
+        "grid",
+        "hexagons",
+        "radialLines",
+        "spiral",
+        "stripes",
+        "triangularGrid"
+      ]
     },
     "scale": {
       "type": "float",
@@ -74,7 +89,7 @@
       "program": "patternMix",
       "inputs": {
         "inputTex": "inputTex",
-        "tex": "tex"
+        "tex": "blendTex"
       },
       "outputs": {
         "fragColor": "outputTex"
@@ -82,5 +97,12 @@
     }
   ],
   "textures": {},
-  "defaultProgram": "search mixer, synth\n\nnoise(ridges: true, colorMode: mono)\n.write(o0)\n\nnoise(ridges: true)\n.patternMix(tex: read(o0))\n.write(o1)"
+  "defaultProgram": "search mixer, synth\n\nnoise(ridges: true, colorMode: mono)\n.write(o0)\n\nnoise(ridges: true)\n.patternMix(blendTex: read(o0))\n.write(o1)",
+  "paramAliases": {
+    "tex": "blendTex"
+  },
+  "tiling": "exact",
+  "loopLevel": "exact",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

@@ -28,6 +28,7 @@ const QMap<QString, DiagnosticInfo>& diagTable() {
         {QStringLiteral("P008"), {"Unknown subchain argument key", "warning", "parser"}},
         {QStringLiteral("P009"), {"Duplicate subchain argument key", "warning", "parser"}},
         {QStringLiteral("P010"), {"Missing ',' between subchain arguments", "warning", "parser"}},
+        {QStringLiteral("P013"), {"Invalid migration directive", "error", "parser"}},
         {QStringLiteral("P014"), {"Invalid shaders directive", "error", "parser"}},
         {QStringLiteral("S001"), {"Unknown identifier", "error", "semantic"}},
         {QStringLiteral("S002"), {"Argument out of range", "warning", "semantic"}},
@@ -37,9 +38,11 @@ const QMap<QString, DiagnosticInfo>& diagTable() {
         {QStringLiteral("S006"), {"Starter chain missing write() call", "error", "semantic"}},
         {QStringLiteral("S007"), {"Deprecated parameter alias", "warning", "semantic"}},
         {QStringLiteral("S008"), {"Deprecated effect", "warning", "semantic"}},
-        {QStringLiteral("S009"), {"Too many positional arguments", "warning", "semantic"}},
-        {QStringLiteral("S010"), {"Duplicate element identity", "error", "semantic"}},
-        {QStringLiteral("S016"), {"Discrete integer out of range", "error", "semantic"}},
+        {QStringLiteral("S009"), {"Too many positional arguments", "error", "semantic"}},
+        {QStringLiteral("S010"), {"Duplicate element id", "warning", "semantic"}},
+        {QStringLiteral("S011"), {"Element id in a let value used more than once", "error", "semantic"}},
+        {QStringLiteral("S014"), {"Key name taken by an _id", "warning", "semantic"}},
+        {QStringLiteral("S016"), {"Invalid integer parameter value", "error", "semantic"}},
         {QStringLiteral("R001"), {"Runtime error", "error", "runtime"}},
     };
     return table;

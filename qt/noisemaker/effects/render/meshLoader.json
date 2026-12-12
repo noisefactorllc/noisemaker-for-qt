@@ -55,5 +55,20 @@
       "name": "icosphere",
       "path": "share/meshes/icosphere.obj"
     }
-  ]
+  ],
+  "cooperatingGroups": [
+    {
+      "group": "mesh",
+      "role": "host-filled",
+      "resources": {
+        "global_mesh0_positions": "host-filled",
+        "global_mesh0_normals": "host-filled"
+      }
+    }
+  ],
+  "tiling": "none",
+  "tilingReason": "reads host-filled mesh geometry buffers (global_mesh0_*)",
+  "loopLevel": "exact",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

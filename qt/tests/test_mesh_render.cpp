@@ -41,6 +41,17 @@ QRgb renderCenter(nm::Backend& backend, const nm::Graph& graph, QRgb* corner = n
     return image.pixel(image.width() / 2, image.height() / 2);
 }
 
+// render/meshRender/render.vert maps view z to GL depth. The default
+// camera looks from (0, 0, 5) toward the origin. The smaller depth wins.
+constexpr double clipDepth(double z) {
+    constexpr double nearPlane = 0.1, farPlane = 1000;
+    const double viewZ = z - 5.0;
+    return (-2.0 * viewZ - (farPlane + nearPlane)) / (farPlane - nearPlane);
+}
+constexpr double kNearZ = clipDepth(1.0) < clipDepth(-1.0) ? 1.0 : -1.0;
+constexpr double kFarZ = -kNearZ;
+static_assert(-1.0 < clipDepth(kNearZ) && clipDepth(kNearZ) < clipDepth(kFarZ) && clipDepth(kFarZ) < 1.0);
+
 // A triangle around the centre at depth z. OBJ order (a, b, c) is stored
 // as (a, c, b); with a = (-0.5,-0.5), b = (0,0.5), c = (0.5,-0.5) the
 // stored order is counter-clockwise on screen (front facing).
@@ -104,11 +115,11 @@ void testTriangles(nm::EffectRegistry& registry) {
     backend.loadOBJFromString(triangle(0.0, 1, kLit, true));
     check(isBackground(renderCenter(backend, graph)), "clockwise (back-facing) triangle is culled");
 
-    // Depth: the nearer triangle (smaller z) wins whichever is drawn last.
-    backend.loadOBJFromString(triangle(-1.0, 1, kUnlit, false) + triangle(1.0, 4, kLit, false));
+    // Depth: the nearer triangle (larger z in the default view) wins whichever is drawn last.
+    backend.loadOBJFromString(triangle(kNearZ, 1, kUnlit, false) + triangle(kFarZ, 4, kLit, false));
     center = renderCenter(backend, graph);
     check(!isBackground(center) && qRed(center) < 170, "depth test: near unlit triangle hides a later far lit one");
-    backend.loadOBJFromString(triangle(-1.0, 1, kLit, false) + triangle(1.0, 4, kUnlit, false));
+    backend.loadOBJFromString(triangle(kNearZ, 1, kLit, false) + triangle(kFarZ, 4, kUnlit, false));
     center = renderCenter(backend, graph);
     check(qRed(center) > 170, "depth test: near lit triangle hides a later far unlit one");
 
@@ -164,7 +175,7 @@ void testCountUniform(nm::EffectRegistry& registry) {
     }
     check(triangles != nullptr, "countUniform: the meshRender pass is a triangles pass");
 
-    backend.loadOBJFromString(triangle(1.0, 1, kLit, false) + triangle(-1.0, 4, kUnlit, false));
+    backend.loadOBJFromString(triangle(kFarZ, 1, kLit, false) + triangle(kNearZ, 4, kUnlit, false));
     check(qRed(renderCenter(backend, graph)) < 170, "countUniform baseline: both triangles drawn, near unlit wins");
 
     triangles->countUniform = QStringLiteral("meshCount");

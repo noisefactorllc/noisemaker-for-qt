@@ -8,9 +8,13 @@
   ],
   "description": "Gray-Scott reaction-diffusion",
   "globals": {
-    "tex": {
+    "seedTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black",
+      "ui": {
+        "category": "input"
+      }
     },
     "zoom": {
       "type": "int",
@@ -158,14 +162,20 @@
       "default": 0,
       "uniform": "weight",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "input"
+      }
     },
     "inputIntensity": {
       "type": "float",
       "default": 0,
       "uniform": "inputIntensity",
       "min": 0,
-      "max": 100
+      "max": 100,
+      "ui": {
+        "category": "input"
+      }
     }
   },
   "passes": [
@@ -174,7 +184,7 @@
       "program": "rdFb",
       "inputs": {
         "bufTex": "global_rd_state",
-        "inputTex": "tex"
+        "inputTex": "seedTex"
       },
       "outputs": {
         "fragColor": "global_rd_state"
@@ -186,7 +196,7 @@
       "program": "rd",
       "inputs": {
         "fbTex": "global_rd_state",
-        "inputTex": "tex"
+        "inputTex": "seedTex"
       },
       "outputs": {
         "fragColor": "outputTex"
@@ -295,5 +305,12 @@
         "components": "w"
       }
     }
-  }
+  },
+  "paramAliases": {
+    "tex": "seedTex"
+  },
+  "tiling": "none",
+  "tilingReason": "reads previous-frame reaction-diffusion state (global_rd_state)",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

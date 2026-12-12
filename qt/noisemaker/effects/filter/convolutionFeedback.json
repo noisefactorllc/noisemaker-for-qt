@@ -94,5 +94,9 @@
       "height": "input",
       "format": "rgba8unorm"
     }
-  }
+  },
+  "tiling": "none",
+  "tilingReason": "reads previous-frame feedback state (selfTex)",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

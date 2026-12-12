@@ -122,6 +122,7 @@ inline QJsonValue stripPrivateCompilerKeys(const QJsonValue& val) {
     if (val.isObject()) {
         QJsonObject obj = val.toObject();
         obj.remove(QStringLiteral("_pos"));
+        if (obj.value(QStringLiteral("type")) == nm::NodeKind::Call) obj.remove(QStringLiteral("_kwargOrder"));
         obj.remove(QStringLiteral("_nid"));
         obj.remove(QStringLiteral("_planIndex"));
         for (auto it = obj.begin(); it != obj.end(); ++it) {

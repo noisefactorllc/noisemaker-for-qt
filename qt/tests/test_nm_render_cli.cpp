@@ -226,7 +226,7 @@ int main(int argc, char** argv) {
         };
         const QString solid = writeDsl(QStringLiteral("solid.dsl"), "search synth\nsolid(color: #c86432).write(o0)\nrender(o0)\n");
         const QString fibers = writeDsl(QStringLiteral("fibers.dsl"),
-                                        "search filter, synth\nsolid(color: #000000).fibers(density: 1, alpha: 1).write(o0)\nrender(o0)\n");
+                                        "search filter, synth\nshaders 1\nsolid(color: #000000).fibers(density: 1, alpha: 1).write(o0)\nrender(o0)\n");
         const QString hostPng = scratch.path() + QStringLiteral("/host.png");
         const QString outPng = scratch.path() + QStringLiteral("/out.png");
         const QStringList size = {QStringLiteral("--size"), QStringLiteral("32x32")};

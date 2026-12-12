@@ -58,5 +58,21 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "overlap",
+  "samplingRadius": {
+    "prod": [
+      {
+        "param": "amount",
+        "scale": 1.5,
+        "renderScale": true
+      },
+      {
+        "param": "height"
+      }
+    ]
+  },
+  "loopLevel": "exact",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

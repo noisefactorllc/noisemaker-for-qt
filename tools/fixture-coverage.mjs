@@ -21,14 +21,15 @@
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { exportGraph } from './export-graph.mjs'
+import { bootstrapReference } from './export-graph.mjs'
+import { compileFixture } from './fixture-edition.mjs'
+import { fixtureSet, routeDigest } from './fixture-routing.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const recordPath = join(repoRoot, 'parity', 'effect-fixture-coverage.json')
-const programsDir = join(repoRoot, 'parity', 'programs')
 
 function parseArgs (argv) {
   const args = { mode: 'check', referenceCommit: null }
@@ -46,19 +47,27 @@ export async function buildRecord ({ referenceRoot, referenceCommit, committed }
   const manifestBytes = readFileSync(join(referenceRoot, 'shaders', 'effects', 'manifest.json'))
   const authority = Object.keys(JSON.parse(manifestBytes)).map((id) => id.replace('/', '.')).sort()
   const excluded = new Set((committed.authority_backed_exclusions ?? []).map((entry) => entry.effect ?? entry))
-  const fixtures = readdirSync(programsDir).filter((name) => name.endsWith('.dsl')).sort()
+  const ref = await bootstrapReference()
+  const records = await fixtureSet(ref)
+  const fixtures = Object.keys(records).filter(id => records[id].input).sort()
   const covered = new Map(authority.map((id) => [id, []]))
   const failures = []
   let compiled = 0
-  for (const fixture of fixtures) {
+  for (const id of fixtures) {
+    const fixture = id + '.dsl'
+    const record = records[id]
     let graph
     try {
-      graph = await exportGraph(readFileSync(join(programsDir, fixture), 'utf8'))
+      graph = (await compileFixture(ref, record.input)).graph
+      for (const key of record.required ?? []) {
+        if (!graph.passes.some(pass => pass.effectKey === key)) throw new Error('missing required pass ' + key)
+      }
     } catch (error) {
       failures.push(`${fixture}: ${error?.message ?? error}`)
       continue
     }
     compiled++
+    if (record.lane !== 'stable') continue
     for (const key of new Set(graph.passes.map((pass) => pass.effectKey).filter(Boolean))) {
       if (covered.has(key)) covered.get(key).push(fixture)
     }
@@ -68,6 +77,8 @@ export async function buildRecord ({ referenceRoot, referenceCommit, committed }
     record: {
       reference_commit: referenceCommit,
       reference_manifest_sha256: createHash('sha256').update(manifestBytes).digest('hex'),
+      route_sha256: routeDigest(records),
+      render_fixtures: fixtures.map(id => id + '.dsl'),
       fixture_count: fixtures.length,
       compiled_fixture_graph_count: compiled,
       authority_effect_count: authority.length,
@@ -105,7 +116,7 @@ async function main () {
   const summary = `COVERAGE fixtures=${record.fixture_count} compiled=${record.compiled_fixture_graph_count} ` +
     `authority=${record.authority_effect_count} covered=${record.effects_with_fixture_count} ` +
     `uncovered=${record.effects_with_no_fixture.length} excluded=${record.authority_backed_exclusions.length}`
-  if (args.mode === 'write') {
+  if (args.mode === 'write' && !failures.length && !record.effects_with_no_fixture.length) {
     writeFileSync(recordPath, text)
     console.log(`${summary} wrote ${recordPath}`)
     return

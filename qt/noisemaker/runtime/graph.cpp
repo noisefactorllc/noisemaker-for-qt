@@ -87,6 +87,9 @@ Pass parsePass(const QJsonValue& value, int index) {
     pass.countUniform = obj.value(QStringLiteral("countUniform"));
     pass.blend = obj.value(QStringLiteral("blend"));
     pass.conditions = obj.value(QStringLiteral("conditions"));
+    pass.viewport = obj.value(QStringLiteral("viewport"));
+    pass.clear = obj.value(QStringLiteral("clear")).toBool();
+    pass.stateId = optionalString(obj, QStringLiteral("stateId"));
     const QJsonValue stepIndex = obj.value(QStringLiteral("stepIndex"));
     if (stepIndex.isDouble()) {
         pass.stepIndex = stepIndex.toInt();
@@ -115,6 +118,9 @@ Graph Graph::fromJson(const QByteArray& json) {
 
     Graph graph;
     graph.id = optionalString(root, QStringLiteral("id"));
+    graph.camera = root.value(QStringLiteral("camera")).toObject();
+    graph.elementKeys = root.value(QStringLiteral("elementKeys")).toObject();
+    graph.stepStateKeys = root.value(QStringLiteral("stepStateKeys")).toObject();
     graph.source = optionalString(root, QStringLiteral("source"));
     graph.renderSurface = optionalString(root, QStringLiteral("renderSurface"));
     graph.shaders = optionalString(root, QStringLiteral("shaders"));
@@ -127,7 +133,17 @@ Graph Graph::fromJson(const QByteArray& json) {
     const QJsonArray passesArray = passesValue.toArray();
     graph.passes.reserve(passesArray.size());
     for (int i = 0; i < passesArray.size(); ++i) {
-        graph.passes.append(parsePass(passesArray.at(i), i));
+        auto pass = parsePass(passesArray.at(i), i);
+        // The JS closure captures the program seed, which JSON omits.
+        if (root.value("seed").isDouble()) {
+            for (auto it = pass.uniformSpecs.begin(); it != pass.uniformSpecs.end(); ++it) {
+                auto spec = it.value().toObject();
+                if (spec.value("type") != "int" || !pass.uniforms.value(it.key()).isObject()) continue;
+                spec.insert("integerCallSeed", root.value("seed"));
+                it.value() = spec;
+            }
+        }
+        graph.passes.append(std::move(pass));
     }
 
     const QJsonObject allocations = root.value(QStringLiteral("allocations")).toObject();

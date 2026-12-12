@@ -46,5 +46,8 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "exact",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

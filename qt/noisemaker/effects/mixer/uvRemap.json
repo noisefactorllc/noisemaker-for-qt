@@ -9,9 +9,13 @@
   ],
   "description": "Remap UVs of one input using color channels of another",
   "globals": {
-    "tex": {
+    "uvTex": {
       "type": "surface",
-      "default": "none"
+      "default": "none",
+      "unset": "black",
+      "ui": {
+        "category": "input"
+      }
     },
     "mapSource": {
       "type": "int",
@@ -63,7 +67,7 @@
       "program": "uvRemap",
       "inputs": {
         "inputTex": "inputTex",
-        "tex": "tex"
+        "tex": "uvTex"
       },
       "outputs": {
         "fragColor": "outputTex"
@@ -71,5 +75,13 @@
     }
   ],
   "textures": {},
-  "defaultProgram": "search mixer, synth\n\npattern()\n.write(o0)\n\nnoise(ridges: true)\n.uvRemap(tex: read(o0), scale: 25)\n.write(o1)"
+  "defaultProgram": "search mixer, synth\n\npattern()\n.write(o0)\n\nnoise(ridges: true)\n.uvRemap(uvTex: read(o0), scale: 25)\n.write(o1)",
+  "paramAliases": {
+    "tex": "uvTex"
+  },
+  "tiling": "none",
+  "tilingReason": "remaps arbitrary full-frame UV coordinates from the control texture",
+  "loopLevel": "exact",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

@@ -1,4 +1,6 @@
 #include "js_syntax.h"
+#include "discrete_int.h"
+#include <stdexcept>
 
 #include "js_regexp.h"
 #include "js_unicode.h"
@@ -1018,6 +1020,7 @@ private:
 
 public:
     void run(const QString& param);
+    double frameNumber(const QJsonObject& globals);
 
 private:
     // Statements, expressions, lval: defined below.
@@ -2858,7 +2861,73 @@ void Parser::run(const QString& param) {
     exitScope();
 }
 
+// Interpret numeric nodes only. Authored source never runs as host code.
+double Parser::frameNumber(const QJsonObject& globals) {
+    enterScope(SCOPE_FUNCTION);
+    nextToken();
+    const int root = parseExpression();
+    if (tok_.type != Tk::Eof) unexpected();
+    exitScope();
+    const auto read = [&](const auto& self, int index, int depth) -> double {
+        if (depth > kMaxDepth || index < 0) throw Undecidable{QStringLiteral("invalid numeric expression")};
+        const Node& node = N(index);
+        const auto operand = [&](int child) { return self(self, child, depth + 1); };
+        if (node.kind == NK::Literal) {
+            bool ok = false;
+            const double value = src_.mid(node.start, node.end - node.start).toDouble(&ok);
+            if (!ok) throw Undecidable{QStringLiteral("unsupported numeric literal")};
+            return value;
+        }
+        if (node.kind == NK::Ident) {
+            const auto value = globals.value(node.name);
+            if (value.isDouble()) return value.toDouble();
+            if (node.name == u"seed" && (value.isNull() || value.isUndefined())) return 0;
+            throw Undecidable{QStringLiteral("missing numeric frame value: %1").arg(node.name)};
+        }
+        if (node.kind == NK::Unary) {
+            if (node.name == u"+") return operand(node.a);
+            if (node.name == u"-") return -operand(node.a);
+        }
+        if (node.kind == NK::Binary) {
+            const double left = operand(node.a);
+            const double right = operand(node.b);
+            if (node.name == u"+") return left + right;
+            if (node.name == u"-") return left - right;
+            if (node.name == u"*") return left * right;
+            if (node.name == u"/") return left / right;
+            if (node.name == u"%") return std::fmod(left, right);
+            if (node.name == u"**") return std::pow(left, right);
+        }
+        if (node.kind == NK::Call && node.list.size() == 1) {
+            const Node& callee = N(node.a);
+            if (callee.kind == NK::Member && !callee.computed && N(callee.a).kind == NK::Ident &&
+                N(callee.a).name == u"Math") {
+                const auto& name = N(callee.b).name;
+                const double x = operand(node.list.front());
+                if (name == u"sin") return std::sin(x);
+                if (name == u"cos") return std::cos(x);
+                if (name == u"round") return discrete::jsMathRound(x);
+                if (name == u"floor") return std::floor(x);
+                if (name == u"ceil") return std::ceil(x);
+                if (name == u"abs") return std::abs(x);
+            }
+        }
+        throw Undecidable{QStringLiteral("unsupported numeric expression")};
+    };
+    return read(read, root, 0);
+}
+
 } // namespace
+
+double evaluateFrameNumber(const QString& source, const QJsonObject& globals) {
+    try {
+        return Parser(source).frameNumber(globals);
+    } catch (const SyntaxFail& e) {
+        throw std::invalid_argument(e.why.toStdString());
+    } catch (const Undecidable& e) {
+        throw std::invalid_argument(e.what.toStdString());
+    }
+}
 
 CheckResult checkFunctionBody(const QString& param, const QString& body) {
     CheckResult result;

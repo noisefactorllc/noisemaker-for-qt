@@ -12,7 +12,7 @@ namespace {
 // JavaScript Math.min / Math.max: NaN if either operand is NaN.
 double jsMin(double a, double b) { return (std::isnan(a) || std::isnan(b)) ? qQNaN() : std::min(a, b); }
 double jsMax(double a, double b) { return (std::isnan(a) || std::isnan(b)) ? qQNaN() : std::max(a, b); }
-double clamp01(double v) { return jsMax(0.0, jsMin(1.0, v)); }
+double clamp01(double v) { return std::isfinite(v) ? std::clamp(v, 0.0, 1.0) : 0.0; }
 
 // reference _avgBins: mean of bins [from, to), normalized to 0-1.
 double avgBins(const quint8* buf, int length, int from, int to) {
@@ -97,8 +97,9 @@ void AudioState::updateFromAnalyser(AudioAnalyzer& analyser, double smoothing) {
 }
 
 void AudioState::updateFromFrequencyData(const quint8* buf, int length, double smoothing) {
-    if (!buf) return;
-    m_maxBufferLength = jsMax(1.0, jsMin(10.0, smoothing));
+    if (length < 0 || (!buf && length > 0)) return;
+    m_maxBufferLength = std::isfinite(smoothing)
+        ? static_cast<std::size_t>(std::clamp(std::floor(smoothing), 1.0, 10.0)) : 5;
 
     // Bands: bins 1-2 (low), 2-12 (mid), 12-47 (high), DC bin skipped.
     const double rawLow = avgBins(buf, length, 1, 2);
@@ -112,7 +113,7 @@ void AudioState::updateFromFrequencyData(const quint8* buf, int length, double s
     double sum = 0.0;
     for (int i = 0; i < 16; ++i) {
         const int index = i * step;
-        const double v = index < length ? buf[index] / 255.0 : qQNaN();
+        const double v = index < length ? buf[index] / 255.0 : 0.0;
         fft[static_cast<size_t>(i)] = static_cast<float>(v);
         sum += v;
     }
@@ -121,7 +122,7 @@ void AudioState::updateFromFrequencyData(const quint8* buf, int length, double s
 
 double AudioState::smooth(std::vector<double>& buffer, double value) {
     buffer.push_back(value);
-    if (static_cast<double>(buffer.size()) > m_maxBufferLength) buffer.erase(buffer.begin());
+    while (buffer.size() > m_maxBufferLength) buffer.erase(buffer.begin());
     double sum = 0.0;
     for (double v : buffer) sum += v;
     return sum / static_cast<double>(buffer.size());
@@ -283,7 +284,7 @@ QJsonObject AudioState::stateJson(bool full) const {
             {QStringLiteral("mid"), numberArray(m_smoothMid)},
             {QStringLiteral("high"), numberArray(m_smoothHigh)},
         });
-        out.insert(QStringLiteral("maxBufferLength"), m_maxBufferLength);
+        out.insert(QStringLiteral("maxBufferLength"), static_cast<int>(m_maxBufferLength));
     }
     if (!m_registry) return out;
 

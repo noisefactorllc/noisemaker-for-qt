@@ -115,7 +115,7 @@ private:
     std::vector<double> m_smoothLow;
     std::vector<double> m_smoothMid;
     std::vector<double> m_smoothHigh;
-    double m_maxBufferLength = 5;
+    std::size_t m_maxBufferLength = 5;
     bool m_registry = true;
     std::vector<DeviceEntry> m_devices;
     std::vector<std::pair<QString, QString>> m_devicesByName; // name -> id ("" = ambiguous)

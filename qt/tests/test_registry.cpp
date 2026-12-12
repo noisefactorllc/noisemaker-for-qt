@@ -9,7 +9,7 @@
 // before being hard-coded -- see task report "hazards encountered":
 //   - starter status is the PASS-INPUT rule, not the JSON `starter` field
 //     (mixer.channelCombine disagrees between the two: baked false,
-//     derived true -- the one case in the whole 210-effect catalog).
+//     derived true).
 //   - `ops`/starter registration is NAMESPACED KEYS ONLY; a bare func name
 //     is never a valid getOp()/isStarterOp() query.
 //   - vec4 -> "color" is the ONLY globals[key].type rewrite, applied at
@@ -120,15 +120,12 @@ int main() {
         const nm::OpSpec* noise = reg.getOp(QStringLiteral("synth.noise"));
         check(noise != nullptr, "synth.noise op is registered (for order check)");
         if (noise) {
-            // synth/noise.json's globals declaration order (see the file):
-            // type, octaves, scaleX, scaleY, seed, wrap, ridges,
-            // loopOffset, loopScale, speed, colorMode -- alphabetical would
-            // be colorMode, loopOffset, loopScale, octaves, ridges, ...
             const QStringList expected = {
                 QStringLiteral("type"),   QStringLiteral("octaves"),    QStringLiteral("scaleX"),
                 QStringLiteral("scaleY"), QStringLiteral("seed"),       QStringLiteral("wrap"),
                 QStringLiteral("ridges"), QStringLiteral("loopOffset"), QStringLiteral("loopScale"),
-                QStringLiteral("speed"),  QStringLiteral("colorMode"),
+                QStringLiteral("speed"),  QStringLiteral("colorMode"),  QStringLiteral("hueRotation"),
+                QStringLiteral("hueRange"),
             };
             bool orderMatches = (noise->args.size() == expected.size());
             if (orderMatches) {
@@ -288,7 +285,7 @@ int main() {
                   && dump.contains(QStringLiteral("effectAliases"))
                   && dump.contains(QStringLiteral("effectKeys")),
               "dumpSummary() has exactly the four gate keys");
-        check(dump.value(QStringLiteral("ops")).toObject().size() == 210, "dumpSummary().ops has 210 entries");
+        check(dump.value(QStringLiteral("ops")).toObject().size() == 203, "dumpSummary().ops matches the pinned catalog");
         const QJsonObject remapArg = dump.value(QStringLiteral("ops")).toObject().value(QStringLiteral("synth.remap"))
                                           .toObject();
         check(!remapArg.isEmpty(), "dumpSummary().ops has a synth.remap entry");

@@ -66,6 +66,18 @@ int main(int argc, char** argv) {
     QGuiApplication app(argc, argv);
     nm::Backend evaluator; // resolveUniformValue needs no GL context
 
+    nm::AudioState bands;
+    const quint8 toneBins[] = {0, 255};
+    const quint8 silence[] = {0, 0};
+    bands.updateFromFrequencyData(toneBins, 2);
+    check(bands.fft[1] == 1 && bands.fft[15] == 0 && bands.vol == 1.0 / 16,
+          "short spectra zero-fill the remaining bins");
+    bands.updateFromFrequencyData(toneBins, 2);
+    bands.updateFromFrequencyData(silence, 2, 1.5);
+    check(bands.low == 0, "a smaller smoothing window drops all expired samples");
+    bands.setBands(qQNaN(), qInf(), -qInf());
+    check(bands.low == 0 && bands.mid == 0 && bands.high == 0 && bands.vol == 0, "nonfinite bands become zero");
+
     nm::AudioInput input;
     check(resolve(evaluator, input, audio(3)) == 0.0, "no input: volume 0");
 

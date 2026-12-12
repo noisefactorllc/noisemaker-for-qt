@@ -52,6 +52,9 @@ struct Pass {
     QString program;         // program cache id (node-prefixed, define-suffixed)
     QString effectKey;       // "namespace.func"; empty for blit
     QString nodeId;
+    QString stateId;
+    QJsonValue viewport;
+    bool clear = false;
     QString drawMode;        // e.g. "points"; T3 only executes the fullscreen-triangle default
     QJsonObject defines;     // #define KEY VALUE, compile-time constants
     QJsonObject inputs;      // samplerName -> texId
@@ -93,6 +96,9 @@ struct Graph {
     QString renderSurface;                 // e.g. "o0"; empty if the graph presents nothing
     QString shaders;                       // requested `shaders` pragma precision (e.g. "1", "1.0", "1.0.353"), empty on 2.x
     QString shadersEdition;                // resolved canonical 1.x edition (e.g. "1.5.48", "1.0.359", "1.0.353"), empty on 2.x
+    QJsonObject camera;
+    QJsonObject elementKeys;
+    QJsonObject stepStateKeys;
     QVector<Pass> passes;                  // execution order
     QHash<QString, QString> allocations;   // virtual texId -> phys_N (kept for traceability only;
                                             // NOT used for GPU texture aliasing — see task report)

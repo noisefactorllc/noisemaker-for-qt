@@ -61,6 +61,39 @@ QImage renderFresh(const nm::Graph& graph, QSize size, int frames) {
     return backend.readSurface();
 }
 
+void testFixedSteps(nm::EffectRegistry& registry) {
+    auto graph = nm::compileGraph(QString::fromUtf8(kFeedback), registry);
+    const QSize size(32, 32);
+    const auto first = renderFresh(graph, size, 1);
+    const auto third = renderFresh(graph, size, 3);
+    check(maxDifference(first, third) > 0, "feedback probe distinguishes ticks");
+    nm::Backend backend;
+    backend.setup(nullptr, kDataRoot, size);
+    backend.render(graph, 0.25);
+    backend.render(graph, 0.25);
+    backend.render(graph, 0.25 + 0.5 / 600.0);
+    check(maxDifference(first, backend.readSurface()) == 0, "held time and partial ticks preserve feedback");
+    backend.render(graph, 0.25 + 2.0 / 600.0);
+    check(maxDifference(third, backend.readSurface()) == 0, "catch up all due feedback ticks");
+    backend.syncTime(0.75);
+    backend.render(graph, 0.75);
+    check(maxDifference(third, backend.readSurface()) == 0, "syncTime seeks without integrating the gap");
+    backend.render(graph, 0.9);
+    const auto afterJump = backend.readSurface();
+    nm::Backend stepped;
+    stepped.setup(nullptr, kDataRoot, size);
+    for (int i = 0; i < 3; ++i) stepped.render(graph, 0.25 + i / 600.0);
+    stepped.syncTime(0.9 - 1.0 / 600.0);
+    stepped.render(graph, 0.9);
+    check(maxDifference(afterJump, stepped.readSurface()) == 0, "discontinuity takes one tick at its destination");
+    stepped.setUniform(graph, QStringLiteral("seed"), 9);
+    stepped.render(graph, 0.9);
+    const auto edited = stepped.readSurface();
+    check(maxDifference(edited, afterJump) > 0, "stopped edit advances simulation");
+    stepped.render(graph, 0.9);
+    check(maxDifference(edited, stepped.readSurface()) == 0, "edit tick consumed once");
+}
+
 void testResize(nm::EffectRegistry& registry) {
     const nm::Graph graph = nm::compileGraph(QString::fromUtf8(kFeedback), registry);
     nm::Backend backend;
@@ -205,6 +238,7 @@ int main(int argc, char** argv) {
     nm::EffectRegistry registry;
     registry.loadAll(kDataRoot);
 
+    testFixedSteps(registry);
     testResize(registry);
     testSurfaceTexture(registry);
     testInterleavedOwnedContexts(registry);

@@ -500,6 +500,11 @@ QString EffectRegistry::checkEffectAlias(const QString& opName) const {
         .arg(oldName, newName);
 }
 
+QStringList EffectRegistry::paramAliasOrder(const QString& opName) const {
+    const QStringList names = objectKeyOrder(QString::fromUtf8(rawJson_.value(opName)), QStringLiteral("paramAliases"));
+    return names.size() == paramAliases_.value(opName).size() ? names : paramAliases_.value(opName).keys();
+}
+
 QJsonObject EffectRegistry::getParamAliases(const QString& opName) const {
     return paramAliases_.value(opName);
 }

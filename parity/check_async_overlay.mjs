@@ -27,6 +27,7 @@
 // Env: NM_ASYNC_OVERLAY_DUMP  candidate binary (default qt/build/tests/async_overlay_dump)
 
 import { resolve, dirname, join } from 'node:path'
+import { legacySourceRoot, editionPin } from '../tools/fixture-edition.mjs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -43,6 +44,10 @@ const { chromium } = await import(pathToFileURL(join(REF, 'node_modules', 'playw
 const harness = await import(pathToFileURL(join(REF, 'vendor', 'shade-mcp', 'harness', 'index.js')).href)
 
 // The port restates these reference statements; stop if the reference changed them.
+// CPU overlays belong to the legacy shader edition. The current catalog
+// renders these effects as GPU passes in the pixel sweep and smoke tests.
+const legacy = legacySourceRoot('1')
+console.log('CPU overlay oracle', editionPin('1'))
 const restated = {
     'shaders/src/cpu/wormTracer.js': [
         'this.state = ((seed >>> 0) * 747796405 + 2891336453) >>> 0',
@@ -79,7 +84,7 @@ const restated = {
     ],
 }
 for (const [file, statements] of Object.entries(restated)) {
-    const text = readFileSync(join(REF, file), 'utf8')
+    const text = readFileSync(join(legacy, file), 'utf8')
     for (const statement of statements) {
         if (!text.includes(statement)) {
             console.error(`FAIL reference ${file} no longer contains: ${statement}`)
@@ -195,12 +200,12 @@ const overlayCases = [
 
 // ---------------------------------------------------------------- oracle
 
-const baseUrl = await harness.acquireServer(0, REF, join(REF, 'shaders', 'effects'))
+const baseUrl = await harness.acquireServer(0, legacy, join(legacy, 'shaders', 'effects'))
 const browser = await chromium.launch({ headless: true, args: ['--disable-gpu-sandbox'] })
 let oracle
 try {
     const page = await browser.newPage()
-    await page.goto(`${baseUrl}/index.html`).catch(() => {})
+    await page.goto(`${baseUrl}/shaders/effects/manifest.json`)
     await page.setContent('<!doctype html><title>async overlay oracle</title>')
     oracle = await page.evaluate(async ({ baseUrl, strokeScenes, overlayCases }) => {
         const b64 = (u8) => {

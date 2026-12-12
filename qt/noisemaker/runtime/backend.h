@@ -21,6 +21,7 @@
 #include "graph.h"
 #include "output_sink.h"
 #include "pingpong.h"
+#include "simulation_clock.h"
 #include "surface.h"
 
 class QOpenGLContext;
@@ -110,13 +111,12 @@ public:
     // context/surface creation or function resolution fails.
     void setup(QOpenGLContext* context, const QString& dataRoot, QSize size);
 
-    // Executes every pass in `graph.passes`, in order, at normalized time
-    // `t`. Engine uniforms (time/resolution/tileOffset/fullResolution/
-    // aspectRatio/renderScale) are recomputed from `t` and `size` on every
-    // call. Does not internally loop for settle frames — callers that need
-    // N settle iterations call this N times (see nm-render `--frames`).
+    // Present at normalized time t. A stateful 2.x graph first runs the
+    // simulation steps due on the loop grid, then draws at t. Repeated
+    // presentations at t hold the simulation unless a host edit is pending.
+    // Legacy graphs execute in pass order on each call.
     // Before the passes run, render() brings the CPU overlay of every
-    // asyncInit effect (filter/fibers, filter/scratches, filter/strayHair)
+    // legacy asyncInit effect (filter/fibers, filter/scratches, filter/strayHair)
     // up to date with its seed, density and the render size: traced to
     // completion by default, so the first frame already shows the completed
     // overlay, or on a worker thread in OverlayTraceMode::Background
@@ -167,7 +167,7 @@ public:
     void setMidiState(const QJsonObject& state);
     void setAudioState(const QJsonObject& state);
 
-    // Resolve a compiler-produced automation descriptor at normalized time.
+    // Resolve automation or a 2.x integer expression at normalized time.
     // Non-automation values pass through unchanged; paramSpec {min,max}
     // scales the normalized automation output for its consumer uniform.
     QJsonValue resolveUniformValue(const QJsonValue& value, double normalizedTime,
@@ -279,7 +279,8 @@ public:
 
     // Function-valued params (parameters.h isFunctionValue): an arrow
     // function or a bare state value such as `time` compiles to an object
-    // that no runtime evaluates. render() binds what the reference demo host
+    // with an _ast. Unscoped 2.x integers resolve against frame state.
+    // For the remaining values render() binds what the reference demo host
     // shows after it loads the program. A param with a host control takes
     // resolveFunctionValue(spec): float and int the spec default (0 if none)
     // clamped to min/max, int rounded; boolean true; vec2/vec3/vec4/color the
@@ -297,10 +298,9 @@ public:
     // derives it as (elapsedSeconds % loopDuration) / loopDuration with a
     // default loop duration of 10 s.
     static double normalizedLoopTime(double elapsedSeconds, double loopDurationSeconds = 10.0);
-    // Engine globals per render(t), as reference Pipeline.render:
-    // deltaTime is elapsed normalized loop time, including a wrap; it is
-    // zero before the first clock reference. frame is the number of
-    // render() calls before this one.
+    // Presentation globals use elapsed normalized time, including wraps,
+    // and the number of previous presentations. Simulation passes use the
+    // fixed step duration and the step index since the last anchor.
     // Sets lastTime without rendering (reference syncTime), so a paused
     // host re-rendering at t gets deltaTime 0.
     void syncTime(double time);
@@ -383,6 +383,7 @@ public:
 private:
     friend struct BackendTestAccess;
     friend class AsyncOverlays;
+    friend struct PausedCapture;
 
     struct CompiledProgram {
         unsigned int handle = 0;
@@ -463,6 +464,9 @@ private:
     std::unique_ptr<SurfaceCache> m_surfaces;   // texId -> GpuSurface registry
     QString m_currentRenderSurface;             // last graph.renderSurface seen by render()
     double m_time = 0.0;
+    mutable SimulationClock m_clock;
+    QString m_simulationGraph;
+    std::optional<qint64> m_stepFrame;
 
     PingPongState m_pingpong;                     // cross-frame ping-pong bookkeeping (pingpong.h)
     QJsonObject m_mergedUniforms;                  // this render()'s graph-wide uniform merge

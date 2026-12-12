@@ -48,5 +48,9 @@
       }
     }
   ],
-  "textures": {}
+  "textures": {},
+  "tiling": "none",
+  "tilingReason": "applies resolution-proportional horizontal aberration across the full frame",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

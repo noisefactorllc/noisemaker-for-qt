@@ -75,6 +75,9 @@ int main(int argc, char** argv) {
         expandOut.insert(QStringLiteral("programs"), expanded.programs);
         expandOut.insert(QStringLiteral("textureSpecs"), expanded.textureSpecs);
         expandOut.insert(QStringLiteral("mediaSteps"), expanded.mediaSteps);
+        expandOut.insert(QStringLiteral("elementKeys"), expanded.elementKeys);
+        expandOut.insert(QStringLiteral("stepStateKeys"), expanded.stepStateKeys);
+        expandOut.insert(QStringLiteral("cooperatingBindings"), expanded.cooperatingBindings);
         expandOut.insert(QStringLiteral("renderSurface"),
                           expanded.renderSurface.isUndefined() ? QJsonValue(QJsonValue::Null) : expanded.renderSurface);
 

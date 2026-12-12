@@ -71,5 +71,13 @@
       "height": "input",
       "format": "rgba8unorm"
     }
-  }
+  },
+  "tiling": "overlap",
+  "samplingRadius": {
+    "param": "radius",
+    "add": 1
+  },
+  "loopLevel": "exact",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

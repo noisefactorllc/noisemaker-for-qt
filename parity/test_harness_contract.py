@@ -148,6 +148,7 @@ function makePage (launchArgs = []) {
   let tick = 0
   let pending = null
   let meshText = ''
+  let pausedTime = null
   const structureOf = (source) => source.split(/\\s+/).filter((word) => word && !/^\\d+$/.test(word))
   const programState = { _structure: ['fill'] }
   const timers = []
@@ -230,6 +231,7 @@ function makePage (launchArgs = []) {
     }
 
     load (source) {
+      this.loadTime = pausedTime
       const structure = structureOf(source)
       const previous = programState._structure
       this.controlsRebuilt = !(previous && previous.length === structure.length &&
@@ -267,6 +269,7 @@ function makePage (launchArgs = []) {
       let color = text ? Array.from(text.data.subarray(0, 4))
         : (this.overlay || (fn && (this.controlsRebuilt ? fn : [0, 0, 0, 255])) ||
            colorAfter('fill', source) || [0, 0, 0, 255])
+      if (source.includes('loadTime')) color = [Math.round(this.loadTime * 255), 0, 0, 255]
       if (/ sim/.test(this.graph.source)) {
         simState.data[0] += 1
         color = [simState.data[0], 0, 0, 255]
@@ -295,7 +298,7 @@ function makePage (launchArgs = []) {
     __noisemakerCanvasRenderer: renderer,
     __noisemakerProgramState: process.env.FAKE_HARNESS_NO_PROGRAM_STATE === '1' ? undefined : programState,
     __noisemakerSetPaused () {},
-    __noisemakerSetPausedTime () {}
+    __noisemakerSetPausedTime (time) { pausedTime = time }
   }
   const step = () => {
     tick++
@@ -765,10 +768,10 @@ class HarnessContractTests(unittest.TestCase):
         (browsers / "chromium-9991").mkdir(parents=True)
         (browsers / "chromium-9991" / "chrome").write_text("")
 
-        def run_summary(**extra):
+        def run_summary(*cases, **extra):
             (parity / "sweep-env.txt").unlink(missing_ok=True)
             return subprocess.run(
-                [shell_bash(), shell_path(root / "scripts" / "parity-summary"), "case"],
+                [shell_bash(), shell_path(root / "scripts" / "parity-summary"), *(cases or ("case",))],
                 env=self._summary_env(bin_dir, NM_REFERENCE_ROOT=str(reference),
                                       PLAYWRIGHT_BROWSERS_PATH=str(browsers), **extra),
                 capture_output=True, text=True,
@@ -784,6 +787,13 @@ class HarnessContractTests(unittest.TestCase):
         self.assertIn("SHADE_HEADLESS=1", unchosen.stderr)
         self.assertIn('"skip":1', unchosen.stdout)
         self.assertFalse((parity / "sweep-env.txt").exists())
+
+        (parity / "effect-fixture-coverage.json").write_text(
+            json.dumps({"render_fixtures": ["case.dsl", "authority-meshRender.dsl"]}))
+        routed = run_summary("case", "authority-meshRender", "authority-meshRender")
+        self.assertEqual(routed.returncode, 2, routed.stderr)
+        self.assertIn('"expected":2,"executed":0', routed.stdout)
+        self.assertIn('"skip":2', routed.stdout)
 
         headless = run_summary(SHADE_HEADLESS="1")
         self.assertEqual(headless.returncode, 0, headless.stdout + headless.stderr)
@@ -1695,7 +1705,7 @@ class HarnessContractTests(unittest.TestCase):
             (parity / f"{name}.obj").write_text(obj_text)
         out = self.tmp / "out"
         if script == "batch-golden.mjs":
-            command = ["node", str(parity / script), str(out), "--size", "8", "--chunk-size", str(chunk_size), "--"] + paths
+            command = ["node", str(parity / script), str(out), "--size", "8", "--chunk-size", str(chunk_size), *extra_args, "--"] + paths
         else:
             command = ["node", str(parity / script), paths[0], str(out), "--size", "8", *extra_args]
         result = subprocess.run(
@@ -1706,6 +1716,14 @@ class HarnessContractTests(unittest.TestCase):
             timeout=120,
         )
         return result, out
+
+    def test_batch_golden_anchors_time_before_the_first_load_in_each_session(self):
+        programs = {"first": "loadTime\n", "same": "loadTime\n", "restart": "loadTime\n"}
+        result, out = self._mint_with_fake_reference(
+            "batch-golden.mjs", programs, chunk_size=2, extra_args=("--time", "0.5"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for name in programs:
+            self.assertEqual(png_pixel(out / f"{name}.golden.png", 3, 3), (128, 0, 0, 255), name)
 
     def test_golden_chromium_args_reach_every_harness_launch(self):
         extra = {"NM_GOLDEN_CHROMIUM_ARGS": " --use-gl=angle  --use-angle=gl "}

@@ -14,6 +14,7 @@
 #include "runtime/parameters.h"
 #include "runtime/pingpong.h"
 #include "runtime/shader_assembly.h"
+#include "../tools/nm-render/host_controls.h"
 
 #include <QDir>
 #include <QJsonArray>
@@ -33,6 +34,10 @@
 namespace nm {
 
 struct BackendTestAccess {
+    static QJsonObject viewGlobals(Backend& b, QSize size) {
+        b.m_size = size;
+        return b.engineUniforms();
+    }
     static void setDataRoot(Backend& b, const QString& root) {
         b.m_dataRoot = root;
         b.m_sharedShaderSources = loadSharedShaderSources(root);
@@ -216,6 +221,23 @@ void testSharedHashAndIncludes() {
     check(cycleThrew, "circular #include throws fail-closed");
 }
 
+void testMigrationDirective(nm::EffectRegistry& reg) {
+    const auto value = compileValidate(QStringLiteral("search synth\nmigration 4294967295; noise().write(o0)\nrender(o0)"), reg);
+    check(value.value(QStringLiteral("migration")).toDouble() == 4294967295.0, "migration revision survives validation");
+    for (const QString& source : {QStringLiteral("migration 1\nsearch synth"), QStringLiteral("search synth\nmigration 0"),
+                                  QStringLiteral("search synth\nmigration 2.5"), QStringLiteral("search synth\nmigration 4294967296"),
+                                  QStringLiteral("search synth\nmigration 1\nmigration 2"),
+                                  QStringLiteral("search synth\nnoise().write(o0)\nmigration 1")}) {
+        bool rejected = false;
+        try {
+            (void)nm::parse(nm::lex(source));
+        } catch (const nm::DslSyntaxError& e) {
+            rejected = e.diagnostic().value(QStringLiteral("code")) == QStringLiteral("P013");
+        }
+        check(rejected, "invalid migration revision or placement emits P013");
+    }
+}
+
 void testShadersPragma(nm::EffectRegistry& reg) {
     for (const QString& ver : {QStringLiteral("1"), QStringLiteral("1.0"), QStringLiteral("1.0.353")}) {
         const QString src = QStringLiteral("search synth\nshaders %1\nnoise().write(o0)\nrender(o0)").arg(ver);
@@ -366,6 +388,103 @@ void testShadersPragma(nm::EffectRegistry& reg) {
     }
 }
 
+void testFrameIntegers(nm::EffectRegistry& reg) {
+    nm::Backend b;
+    const auto seeded = nm::compileGraph(QStringLiteral(
+        "search synth, filter\nseed 5\nsolid().seamless(repeat: () => seed + 1).write(o0)\nrender(o0)"), reg);
+    const auto& seam = seeded.passes.at(1);
+    check(b.resolveUniformValue(seam.uniforms["repeat"], 0, seam.uniformSpecs["repeat"].toObject()) == 6,
+          "authored seed reaches stored discrete function");
+    check(seeded.camera["source"] == "default" && seeded.camera["fields"].toObject().value("pos") == QJsonArray{0,0,5}
+          && seeded.camera["bound"] == QJsonArray{}, "graph stores the default program camera");
+    for (const auto& source : {QStringLiteral("seed 2\nsearch synth"), QStringLiteral("search synth\nseed 1.5"),
+                               QStringLiteral("search synth\nseed 4294967296"), QStringLiteral("search synth\nseed 0\nseed 1")}) {
+        bool rejected = false;
+        try { (void)nm::parse(nm::lex(source)); }
+        catch (const nm::DslSyntaxError& e) { rejected = e.diagnostic().value("code") == "P011"; }
+        check(rejected, "invalid program seed emits P011");
+    }
+    const auto g = nm::compileGraph(QStringLiteral("search synth\nnoise(octaves: () => Math.sin(time)*4+5, "
+        "seed: () => seed + 1).write(o0)\nrender(o0)"), reg);
+    const auto& pass = g.passes.first();
+    auto bound = [&](const QString& key) {
+        return b.resolveUniformValue(pass.uniforms[key], 0.25, pass.uniformSpecs[key].toObject());
+    };
+    check(bound("octaves") == 6 && bound("seed") == 1, "integer functions use frame state and default seed");
+    const auto expr = [](const QString& src) {
+        return QJsonObject{{"_ast", QJsonObject{{"type","Func"},{"src",src}}}};
+    };
+    const QJsonObject spec{{"type","int"}};
+    check(b.resolveUniformValue(expr("-2.5"), 0, spec) == -2
+          && b.resolveUniformValue(expr("2.5"), 0, spec) == 3, "frame function rounds ties toward positive infinity");
+    check(b.resolveUniformValue(expr("16777216"), 0, pass.uniformSpecs["octaves"].toObject()) == 8,
+          "frame function checks magnitude after clamping");
+    check(b.resolveUniformValue(expr("time"), 0.25, spec, true).isObject(), "legacy function stays inert");
+    for (const auto* source : {"16777216", "-16777216", "1 / 0"}) {
+        bool rejected = false;
+        try { (void)b.resolveUniformValue(expr(source), 0, spec); }
+        catch (const std::range_error&) { rejected = true; }
+        check(rejected, "reject non-finite or out-of-range unbounded frame function");
+    }
+}
+
+void testSimulation() {
+    nm::SimulationClock clock;
+    const auto first = clock.advance(599.0 / 600);
+    const auto wrapped = clock.advance(1.0 / 600);
+    check(first.start && first.count == 1 && wrapped.count == 2 && wrapped.firstFrame == 1
+          && wrapped.time(0) == 0 && wrapped.time(1) == 1.0 / 600, "simulation advances across loop wrap");
+    check(clock.advance(1.0 / 600).count == 0, "same tick is held");
+    clock.markEdit();
+    const auto edit = clock.advance(1.0 / 600);
+    check(edit.count == 1 && edit.time(0) == 2.0 / 600 && clock.advance(1.0 / 600).count == 0,
+          "a stopped edit runs one prospective tick");
+    check(clock.advance(32.0 / 600).start, "a jump over the catch-up limit reanchors the clock");
+
+    nm::Graph graph;
+    nm::Pass source, update, present;
+    source.outputs.insert("out", "temp");
+    update.inputs = QJsonObject{{"image","temp"},{"state","global_state"}};
+    update.outputs.insert("next", "global_state");
+    present.inputs.insert("src", "global_state");
+    present.outputs.insert("color", "global_o0");
+    graph.passes = {source, update, present};
+    const auto plan = nm::analyzeSimulation(graph, {64,64}, {});
+    check(plan.steps == QSet<int>{0,1} && plan.drawSurfaces == QSet<QString>{"o0"},
+          "feedback keeps its producer and presents the held state");
+    check(plan.stateKeys == QSet<QString>{"global_state"},
+          "only textures read before their write carry simulation history");
+    check(nm::PausedCapture::clears("global_xyz_node_1")
+          && nm::PausedCapture::clears("global_life_data_node_1")
+          && nm::PausedCapture::clears("global_o0")
+          && nm::PausedCapture::clears("node_0__rollFb")
+          && !nm::PausedCapture::clears("global_life_data_chain_0")
+          && !nm::PausedCapture::clears("node_1__selfTex"),
+          "the paused capture resets particle positions and output but retains chain and local history");
+    graph.textures["temp"].mipmaps = true;
+    bool rejected = false;
+    try { (void)nm::analyzeSimulation(graph, {64,64}, {}); }
+    catch (const std::runtime_error&) { rejected = true; }
+    check(rejected, "simulation steps reject mipmapped input");
+    graph.shaders = "1";
+    check(nm::analyzeSimulation(graph, {64,64}, {}).steps.isEmpty(), "legacy execution stays per presentation");
+}
+
+void testDefaultView() {
+    nm::Backend backend;
+    const auto g = nm::BackendTestAccess::viewGlobals(backend, {640, 360});
+    // ViewContext.latch(640, 360), writeGlobals({}, 'webgl2').
+    check(g["viewMatrix"] == QJsonArray{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,-5,1}
+          && g["viewPosition"] == QJsonArray{0,0,5}, "default view transform");
+    check(g["projectionMatrix"] == QJsonArray{0.9742785692214966,0,0,0, 0,1.7320507764816284,0,0,
+              0,0,-1.0002000331878662,-1, 0,0,-0.20002000033855438,0}, "GL projection");
+    check(g["inverseViewProjection"] == QJsonArray{1.0264004468917847,0,0,0, 0,0.5773502588272095,0,0,
+              0,0,-24.99749183654785,-4.99949836730957, 0,0,24.002490997314453,5.000498294830322},
+          "inverse of the float-rounded view projection");
+    check(g["viewNear"] == 0.1 && g["viewFar"] == 1000 && g["viewOrthoHeight"] == 2
+          && g["viewTanHalfFov"] == 0.5773502691896257, "view constants");
+}
+
 void testDiscreteIntegerCoercion(nm::EffectRegistry& reg) {
     // JS Math.round binary64 edge cases
     check(nm::discrete::jsMathRound(0.49999999999999994) == 0.0, "jsMathRound(0.49999999999999994) == 0");
@@ -393,6 +512,21 @@ void testDiscreteIntegerCoercion(nm::EffectRegistry& reg) {
     check(u2.isDouble() && u2.toDouble() == 0.0 && !std::signbit(u2.toDouble()),
           "convertParameterForUniform(-0.5) == +0");
 
+    nm::Backend backend;
+    auto saved = nm::compileGraph(QStringLiteral("search synth\nnoise().write(o0)\nrender(o0)"), reg);
+    auto loadSpeed = [&](QJsonValue speed) {
+        backend.applyStepParameterValues(saved, reg, QJsonObject{{"step_0", QJsonObject{{"speed",speed}}}});
+        return saved.passes.first().uniforms.value("speed");
+    };
+    check(loadSpeed(-2.5) == -2 && loadSpeed("2.5") == 3, "saved integer ties round toward positive infinity");
+    check(loadSpeed(-101.5) == -100 && loadSpeed(151.25) == 100, "clamp saved integers after rounding");
+    for (const double bad : {-16777216.0, 16777215.5}) {
+        bool threw = false;
+        try { (void)loadSpeed(bad); } catch (const std::range_error&) { threw = true; }
+        check(threw && saved.passes.first().uniforms.value("speed") == 100,
+              "invalid integer is refused before a host write");
+    }
+
     // Validator S016 refusal on non-finite and >= 2^24 for int parameters
     const QJsonObject bigInt = compileValidate(
         QStringLiteral("search synth\nnoise(seed: 16777216).write(o0)\nrender(o0)"), reg);
@@ -411,6 +545,18 @@ void testDiscreteIntegerCoercion(nm::EffectRegistry& reg) {
 }
 
 void testElementIdAndCooperatingGroups(nm::EffectRegistry& reg) {
+    const auto names = compileValidate(
+        QStringLiteral("search synth\nnoise(_id: \"noise_2\").write(o0)\nnoise().write(o1)\nrender(o0)"), reg);
+    const auto plans = names.value(QStringLiteral("plans")).toArray();
+    const auto first = plans.first().toObject().value(QStringLiteral("chain")).toArray().first().toObject();
+    const auto next = plans.last().toObject().value(QStringLiteral("chain")).toArray().first().toObject();
+    check(first.value(QStringLiteral("occurrence")) == QStringLiteral("noise_1")
+          && first.value(QStringLiteral("keyName")) == QStringLiteral("noise_2"),
+          "the authored id names an element without changing its occurrence");
+    check(next.value(QStringLiteral("occurrence")) == QStringLiteral("noise_2")
+          && next.value(QStringLiteral("keyName")) == QStringLiteral("noise_2'")
+          && hasDiagCode(names, QStringLiteral("S014")), "an occurrence yields to an authored id");
+
     // Duplicate _id emits S010 and marks second element idDuplicate
     const QJsonObject dupVal = compileValidate(
         QStringLiteral("search synth, filter\n"
@@ -511,9 +657,9 @@ void testElementIdAndCooperatingGroups(nm::EffectRegistry& reg) {
     coopReg.registerEffectJson(coopOwner);
     coopReg.registerEffectJson(coopReader);
 
-    const QJsonObject coopVal = compileValidate(
-        QStringLiteral("search synth, filter\ncoopOwner(_id: \"owner1\").coopReader().write(o0)\nrender(o0)"),
-        coopReg);
+    const auto coopSource =
+        QStringLiteral("search synth, filter\ncoopOwner(_id: \"owner1\").coopReader().write(o0)\nrender(o0)");
+    const QJsonObject coopVal = compileValidate(coopSource, coopReg);
     const nm::ExpandResult coopExp = nm::expand(coopVal, coopReg);
     QString readerFieldTex;
     for (const nm::ExpandedPass& p : coopExp.passes) {
@@ -525,6 +671,14 @@ void testElementIdAndCooperatingGroups(nm::EffectRegistry& reg) {
     }
     check(readerFieldTex == QStringLiteral("global_field_id_owner1@synth.coopOwner"),
           "cooperatingGroups shares global texture under owner's _id state key");
+    const auto coopGraph = nm::compileGraph(coopSource, coopReg);
+    const auto ownerKey = coopGraph.elementKeys.value("owner1").toObject().value("key");
+    const auto binding = coopGraph.stepStateKeys.value("1").toObject().value("shared").toObject()
+                             .value("global_field").toObject();
+    check(ownerKey == "id_owner1@synth.coopOwner" && binding.value("ownerKey") == ownerKey
+          && binding.value("group") == "simField" && binding.value("role") == "reader"
+          && binding.value("key") == readerFieldTex,
+          "the runtime graph retains a reader's binding to the keyed owner");
 
     // Legacy points/render cooperatingGroups derivation on bundled catalog:
     // shares global_xyz/vel/rgba across instances while isolating private global_flow_base_color / global_points_trail.
@@ -906,8 +1060,8 @@ void testEmitterStateSizePreservation(nm::EffectRegistry& reg) {
     for (const auto& p : exp1.passes) {
         if (p.effectFunc.toString() == QStringLiteral("life") && !legLife) legLife = &p;
     }
-    check(legLife && !legLife->inheritsStateSize && legLife->uniforms.value(QStringLiteral("stateSize")).toInt() == 256,
-          "shaders 1 preserves 1.x downstream stateSize overwrite");
+    check(legLife && legLife->inheritsStateSize && legLife->uniforms.value(QStringLiteral("stateSize")).toInt() == 64,
+          "the 2.x expander also inherits emitter size for shaders 1");
 }
 
 void testKeyedExternalTextures(nm::EffectRegistry& reg) {
@@ -928,6 +1082,10 @@ void testKeyedExternalTextures(nm::EffectRegistry& reg) {
           "keyed text() binds id_title@filter.text_textTex in mediaSteps");
 
     const nm::Graph g = nm::compileGraph(src, reg);
+    check(g.passes.first().stateId == "id_photo@synth.media"
+          && g.elementKeys["photo"].toObject()["key"] == "id_photo@synth.media"
+          && g.stepStateKeys["1"].toObject()["state"].toObject()["textTex"] == "id_title@filter.text_textTex",
+          "runtime graph keeps element keys, step state and pass identity");
     const QStringList extIds = nm::Backend::externalTextureIds(g);
     check(extIds.contains(QStringLiteral("id_photo@synth.media_imageTex")),
           "Backend::externalTextureIds returns keyed imageTex");
@@ -1061,7 +1219,11 @@ int main() {
     reg.loadAll(nm::EffectRegistry::defaultDataRoot());
 
     testSharedHashAndIncludes();
+    testMigrationDirective(reg);
     testShadersPragma(reg);
+    testFrameIntegers(reg);
+    testDefaultView();
+    testSimulation();
     testDiscreteIntegerCoercion(reg);
     testElementIdAndCooperatingGroups(reg);
     testInlineStartersAndParticleForwarding();

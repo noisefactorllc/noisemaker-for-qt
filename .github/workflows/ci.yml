@@ -69,7 +69,7 @@ env:
   # pal1000/mesa-dist-win release-msvc archive (llvmpipe opengl32.dll).
   MESA_WIN_URL: https://github.com/pal1000/mesa-dist-win/releases/download/26.2.1/mesa3d-26.2.1-release-msvc.7z
   MESA_WIN_SHA256: 78a0305844074535e73dfb6dcb5eb2a65f1d9dc445102e1f4c3c3e97dace19bf
-  SMOKE_FIXTURES: "adjust blendMode cell feedback meshLoaderDefault meshRenderCustom countUniform fibers scratches strayHair roll scope spectrum"
+  SMOKE_FIXTURES: "adjust blendMode cell feedback meshLoaderDefault authority-meshRender countUniform fibers scratches strayHair roll scope spectrum"
 
 jobs:
   parity-tests:
@@ -507,17 +507,18 @@ jobs:
         env:
           # Goldens come from the candidate's rasterizer. Headless
           # Chromium ignores --use-angle=gl and draws on SwiftShader, whose
-          # edge coverage differs from llvmpipe (meshRenderCustom: 16
-          # silhouette pixels). Headed Chromium under Xvfb runs WebGL on
+          # edge coverage differs from llvmpipe. Headed Chromium under Xvfb runs WebGL on
           # ANGLE's GL backend over this job's Mesa llvmpipe.
           SHADE_HEADLESS: "0"
           LIBGL_ALWAYS_SOFTWARE: "1"
           NM_GOLDEN_CHROMIUM_ARGS: "--use-gl=angle --use-angle=gl --ignore-gpu-blocklist"
         run: |
           export NM_REFERENCE_ROOT="$RUNNER_TEMP/noisemaker"
-          mkdir -p parity/out
+          mkdir -p parity/out/inputs
+          QT_QPA_PLATFORM=offscreen node tools/fixture-routing.mjs parity/out/inputs
           for name in $SMOKE_FIXTURES; do
             program="parity/programs/$name.dsl"
+            if [ "$name" = authority-meshRender ]; then program="parity/out/inputs/$name.dsl"; fi
             if [ -f "parity/portable/$name.dsl" ]; then program="parity/portable/$name.dsl"; fi
             xvfb-run -a -s "-screen 0 1280x1024x24" \
               node parity/export-and-render.mjs "$program" parity/out --size 256 --time 0.25 --backend webgl2 \
@@ -536,6 +537,7 @@ jobs:
             parity/out/*.graph.json
             parity/out/*.golden.png
             parity/out/*_step_*.png
+            parity/out/inputs/authority-meshRender.obj
           if-no-files-found: error
 
       - name: Render and grade candidates (strict tolerance, llvmpipe)

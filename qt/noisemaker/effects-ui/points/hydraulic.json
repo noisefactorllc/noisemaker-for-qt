@@ -10,13 +10,15 @@
     "heightTex": {
       "ui": {
         "label": "height map",
-        "category": "agents"
+        "category": "input",
+        "control": "surface"
       }
     },
     "diffuseTex": {
       "ui": {
         "label": "diffuse map",
-        "category": "agents"
+        "category": "input",
+        "control": "surface"
       }
     },
     "stride": {
@@ -48,7 +50,12 @@
         "control": "slider",
         "category": "agents"
       }
+    },
+    "stateSize": {
+      "ui": {
+        "control": false
+      }
     }
   },
-  "help": "# hydraulic\n\nHydraulic erosion flow simulation (gradient descent)\n\n## Description\n\nAgents flow downhill following the steepest descent of the input texture brightness, simulating water flowing over terrain. Use `inverse: true` for uphill flow (gradient ascent).\n\n## Parameters\n\n| Parameter | Type | Default | Range | Description |\n|-----------|------|---------|-------|-------------|\n| heightTex | surface | none | - | Height field; defaults to the chained input |\n| diffuseTex | surface | none | - | Particle color map; none preserves the existing particle color |\n| stride | float | 10 | 1-1000 | Stride |\n| quantize | boolean | false | - | Quantize |\n| inverse | boolean | false | - | Inverse |\n| inputWeight | float | 100 | 0-100 | Input weight |\n"
+  "help": "# hydraulic\n\nHydraulic erosion flow simulation (gradient descent)\n\n## Description\n\nAgents flow downhill following the steepest descent of the input texture brightness, simulating water flowing over terrain. Use `inverse: true` for uphill flow (gradient ascent).\n\n## Parameters\n\n| Parameter | Type | Default | Range | Description |\n|-----------|------|---------|-------|-------------|\n| heightTex | surface | none | - | Height field; defaults to the chained input |\n| diffuseTex | surface | none | - | Particle color map; none preserves the existing particle color |\n| stride | int | 10 | 1-1000 | Stride |\n| quantize | boolean | false | - | Quantize |\n| inverse | boolean | false | - | Inverse |\n| inputWeight | int | 100 | 0-100 | Input weight |\n| stateSize | int | 256 | - | Particle state texture size, inherited from upstream pointsEmit (no UI control) |\n"
 }

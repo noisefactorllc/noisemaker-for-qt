@@ -14,6 +14,7 @@
 #include "../../noisemaker/runtime/graph.h"
 
 #include <QImage>
+#include <QRegularExpression>
 #include <QString>
 #include <QStringList>
 
@@ -49,7 +50,19 @@ inline HostTextures findHostTextures(const QStringList& args) {
 inline void loadHostTextures(Backend& backend, const Graph& graph, const HostTextures& textures) {
     const QStringList graphExternalIds = Backend::externalTextureIds(graph) + asyncOverlayTextureIds(graph);
     for (const auto& [texId, path] : textures) {
-        if (!graphExternalIds.contains(texId)) {
+        // A read-only output surface can be supplied by the host. Never
+        // shadow a texture the graph writes or a private state texture.
+        static const QRegularExpression output(QStringLiteral("^global_o[0-9]+$"));
+        bool sampled = false;
+        bool written = false;
+        if (output.match(texId).hasMatch()) {
+            for (const Pass& pass : graph.passes) {
+                for (const auto& input : pass.inputs) sampled |= input.toString() == texId;
+                for (const auto& result : pass.outputs) written |= result.toString() == texId;
+            }
+        }
+        const bool sourceSurface = sampled && !written;
+        if (!sourceSurface && !graphExternalIds.contains(texId)) {
             throw std::runtime_error(
                 ("external texture '" + texId + "' is not sampled by this graph").toStdString());
         }
@@ -57,7 +70,7 @@ inline void loadHostTextures(Backend& backend, const Graph& graph, const HostTex
         if (image.isNull()) {
             throw std::runtime_error(("cannot read external texture '" + path + "'").toStdString());
         }
-        backend.updateTextureFromSource(texId, image, ExternalTextureOptions{true});
+        backend.updateTextureFromSource(texId, image, ExternalTextureOptions{!sourceSurface});
     }
 }
 

@@ -8,6 +8,7 @@
 #include "data_root.h"
 #include "flag_hooks.h"
 #include "frame_args.h"
+#include "host_controls.h"
 #include "host_meshes.h"
 #include "host_textures.h"
 
@@ -145,12 +146,14 @@ nm::Graph loadGraphFile(const QString& path) {
 // pixels for external texture ids (host_textures.h). Throws on any failure.
 // Records the context's GL implementation strings in *glInfo (GAP-048), when
 // the caller passes a target.
-QImage renderGraph(const nm::Graph& graph, QSize size, double time, int frames, const QString& meshPath,
+QImage renderGraph(nm::Graph graph, QSize size, double time, int frames, const QString& meshPath,
                    const nm::HostTextures& externalTextures, nm::Backend::GlInfo* glInfo = nullptr) {
     nm::Backend backend;
     backend.setup(nullptr, nm::resolveDataRoot(), size);
     nm::loadHostMeshes(backend, graph, meshPath);
     nm::loadHostTextures(backend, graph, externalTextures);
+    nm::loadHostControls(backend, graph, nm::resolveDataRoot());
+    nm::PausedCapture::begin(backend, graph, time, frames);
     for (int i = 0; i < frames; ++i) {
         backend.render(graph, time);
     }

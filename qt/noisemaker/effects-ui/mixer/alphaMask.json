@@ -7,9 +7,11 @@
     "blend"
   ],
   "params": {
-    "tex": {
+    "blendTex": {
       "ui": {
-        "label": "source b"
+        "label": "source b",
+        "control": "surface",
+        "category": "input"
       }
     },
     "baseTex": {
@@ -18,7 +20,9 @@
         "enabledBy": {
           "param": "maskMode",
           "eq": true
-        }
+        },
+        "control": "surface",
+        "category": "input"
       }
     },
     "mix": {
@@ -38,5 +42,5 @@
       }
     }
   },
-  "help": "# alphaMask\n\nAlpha transparency blend\n\n## Parameters\n\n| Parameter | Type | Default | Range | Description |\n|-----------|------|---------|-------|-------------|\n| tex | surface | none | - | Source B |\n| baseTex | surface | none | - | Background for grayscale masking; transparent by default. The mask interpolates premultiplied RGBA between this background and the input. |\n| mix | float | 0 | -100-100 | Mix |\n| maskMode | boolean | false | - | Use the mask's grayscale luminance instead of its alpha |\n"
+  "help": "# alphaMask\n\nAlpha transparency blend\n\n## Parameters\n\n| Parameter | Type | Default | Range | Description |\n|-----------|------|---------|-------|-------------|\n| blendTex | surface | none | - | Source B |\n| baseTex | surface | none | - | Background for grayscale masking; transparent by default. The mask interpolates premultiplied RGBA between this background and the input. |\n| mix | float | 0 | -100-100 | Mix |\n| maskMode | boolean | false | - | Use the mask's grayscale luminance instead of its alpha |\n"
 }

@@ -163,5 +163,9 @@
       "slot": 7,
       "components": "zw"
     }
-  }
+  },
+  "tiling": "exact",
+  "loopLevel": "exact",
+  "format": "noisemaker-portable-effect",
+  "version": 2
 }

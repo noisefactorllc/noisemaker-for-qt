@@ -1,4 +1,6 @@
 #include "pingpong.h"
+#include "surface.h"
+#include <stdexcept>
 
 #include <QRegularExpression>
 
@@ -31,6 +33,83 @@ QString physicalKeyB(const QString& bareName) {
 }
 
 } // namespace
+
+static bool coversOutputs(const Pass& pass, const Graph& graph, QSize size, const QJsonObject& defaults) {
+    if (!pass.viewport.isObject() || pass.clear || pass.outputs.isEmpty()) return true;
+    const auto view = pass.viewport.toObject();
+    if (view.value("x").toDouble() || view.value("y").toDouble()) return false;
+    auto uniforms = defaults;
+    for (auto it = pass.uniforms.begin(); it != pass.uniforms.end(); ++it)
+        uniforms.insert(it.key(), it.value());
+    const auto width = view.value(view.contains("width") ? "width" : "w");
+    const auto height = view.value(view.contains("height") ? "height" : "h");
+    if (width.isUndefined() || height.isUndefined()) return false;
+    const int w = resolveDimension(width, size.width(), uniforms);
+    const int h = resolveDimension(height, size.height(), uniforms);
+    for (const auto& output : pass.outputs) {
+        const auto spec = graph.textures.constFind(output.toString());
+        if (spec == graph.textures.cend() || w != resolveDimension(spec->width, size.width(), defaults)
+            || h != resolveDimension(spec->height, size.height(), defaults)) return false;
+    }
+    return true;
+}
+
+SimulationPlan analyzeSimulation(const Graph& graph, QSize size, const QJsonObject& defaults) {
+    SimulationPlan plan;
+    if (graph.isLegacy1x()) return plan;
+    using Keys = QSet<QString>;
+    const auto keys = [](const QJsonObject& textures) {
+        static const QRegularExpression mesh(QStringLiteral("^global_mesh\\d+_(positions|normals|uvs)$"));
+        Keys result;
+        for (const auto& value : textures) {
+            const auto id = value.toString();
+            if (!id.isEmpty() && !mesh.match(id).hasMatch()) result.insert(id);
+        }
+        return result;
+    };
+
+    // A read before a definite write carries state between presentations.
+    const int count = graph.passes.size();
+    QVector<Keys> reads(count), writes(count), early(count);
+    Keys definite, written, state;
+    for (int i = 0; i < count; ++i) {
+        const auto& pass = graph.passes[i];
+        reads[i] = keys(pass.inputs);
+        writes[i] = keys(pass.outputs);
+        const bool partial = !pass.drawMode.isEmpty() || pass.blend.toBool() || pass.blend.isArray()
+            || !coversOutputs(pass, graph, size, defaults);
+        if (partial) reads[i].unite(writes[i]);
+        early[i] = reads[i] - definite;
+        state.unite(early[i]);
+        written.unite(writes[i]);
+        if (!partial && !pass.conditions.isObject()) definite.unite(writes[i]);
+    }
+    state.intersect(written);
+    if (state.isEmpty()) return plan;
+    plan.stateKeys = state;
+
+    // Include earlier dependencies of every state writer and early reader.
+    Keys laterReads, laterWrites;
+    for (int i = count - 1; i >= 0; --i) {
+        const bool step = writes[i].intersects(state) || early[i].intersects(state)
+            || writes[i].intersects(laterReads) || writes[i].intersects(laterWrites) || reads[i].intersects(laterWrites);
+        if (step) {
+            plan.steps.insert(i);
+            laterReads.unite(reads[i]);
+            laterWrites.unite(writes[i]);
+            for (const auto& input : graph.passes[i].inputs) {
+                if (graph.textures.value(input.toString()).mipmaps)
+                    throw std::runtime_error(("Simulation pass " + graph.passes[i].id
+                        + " samples mipmapped texture " + input.toString()).toStdString());
+            }
+        }
+        for (const auto& id : writes[i]) {
+            if (id.startsWith(kGlobalPrefix))
+                (step ? plan.stepSurfaces : plan.drawSurfaces).insert(stripGlobalPrefix(id));
+        }
+    }
+    return plan;
+}
 
 QSet<QString> computeHazardSurfaces(const Graph& graph) {
     QHash<QString, int> firstWrite; // full texId -> pass index
@@ -168,7 +247,29 @@ bool PingPongState::isHazard(const QString& bareName) const {
     return m_hazardBareNames.contains(bareName);
 }
 
+void PingPongState::startSimulation() {
+    m_stepStart.clear();
+    m_drawStart.clear();
+}
+
+void PingPongState::beginPhase(const QSet<QString>& surfaces, bool step) {
+    auto& previous = step ? m_stepStart : m_drawStart;
+    for (const auto& bare : surfaces) {
+        if (!isHazard(bare) || isStateSurface(bare) || m_feedbackBareNames.contains(bare)
+            || m_persistentBareNames.contains(bare)) continue;
+        // Display surfaces alternate from the previous phase's starting
+        // pair, independent of how often a pass wrote during that phase.
+        const auto prior = previous.constFind(bare);
+        if (prior != previous.cend()) {
+            m_frameRead[bare] = prior->write;
+            m_frameWrite[bare] = prior->read;
+        }
+        previous.insert(bare, Binding{m_frameRead.value(bare), m_frameWrite.value(bare)});
+    }
+}
+
 void PingPongState::beginFrame() {
+    m_written.clear();
     for (const QString& bare : std::as_const(m_hazardBareNames)) {
         auto it = m_persistent.find(bare);
         if (it == m_persistent.end()) {
@@ -198,6 +299,7 @@ void PingPongState::updateFrameBindings(const Pass& pass) {
         if (writeIt == m_frameWrite.constEnd()) {
             continue;
         }
+        m_written.insert(bare);
         const QString writeId = writeIt.value();
         const QString curRead = m_frameRead.value(bare);
         m_frameRead.insert(bare, writeId);
@@ -229,7 +331,7 @@ void PingPongState::adoptIterationBindings(const Pass& pass) {
     }
 }
 
-void PingPongState::endFrame() {
+void PingPongState::endFrame(bool simulation) {
     for (const QString& bare : std::as_const(m_hazardBareNames)) {
         auto persistentIt = m_persistent.find(bare);
         if (persistentIt == m_persistent.end()) {
@@ -240,7 +342,8 @@ void PingPongState::endFrame() {
         // the frame's final bindings -- the next frame reads the latest
         // write even when an intervening update pass was skipped. Only the
         // remaining display surfaces swap.
-        if (isStateSurface(bare) || m_feedbackBareNames.contains(bare)
+        if (simulation && !m_written.contains(bare)) continue;
+        if (simulation || isStateSurface(bare) || m_feedbackBareNames.contains(bare)
             || m_persistentBareNames.contains(bare)) {
             const auto readIt = m_frameRead.constFind(bare);
             const auto writeIt = m_frameWrite.constFind(bare);

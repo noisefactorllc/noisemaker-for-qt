@@ -34,14 +34,15 @@ struct CoerceResult {
 inline CoerceResult coerce(double x,
                            const QJsonValue& minVal = QJsonValue(QJsonValue::Undefined),
                            const QJsonValue& maxVal = QJsonValue(QJsonValue::Undefined),
-                           bool clamp = true) {
+                           bool clamp = true,
+                           bool validateClampedResult = false) {
     CoerceResult res;
     if (!std::isfinite(x)) {
         res.error = QStringLiteral("value must be finite");
         return res;
     }
     const double rounded = jsMathRound(x);
-    if (!std::isfinite(rounded) || std::abs(rounded) >= kDiscreteIntLimit) {
+    if (!validateClampedResult && (std::abs(x) >= kDiscreteIntLimit || std::abs(rounded) >= kDiscreteIntLimit)) {
         res.error = QStringLiteral("integer magnitude must be below 2^24 (16777216)");
         return res;
     }
@@ -49,6 +50,10 @@ inline CoerceResult coerce(double x,
     if (clamp) {
         if (minVal.isDouble() && out < minVal.toDouble()) out = minVal.toDouble();
         if (maxVal.isDouble() && out > maxVal.toDouble()) out = maxVal.toDouble();
+    }
+    if (std::abs(out) >= kDiscreteIntLimit) {
+        res.error = QStringLiteral("integer magnitude must be below 2^24 (16777216)");
+        return res;
     }
     if (out == 0.0) out = 0.0;
     res.ok = true;

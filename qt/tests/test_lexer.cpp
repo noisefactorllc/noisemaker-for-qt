@@ -422,6 +422,22 @@ int main() {
               "FUNC trims U+3000 and U+2028");
     }
 
+    {
+        const auto tokens = nm::lex(QStringLiteral("[() => f([1, 2], {a: ')' /* ] */}), () => 1]"));
+        check(isTok(at(tokens, 1), nm::TokenType::FUNC, QStringLiteral("f([1, 2], {a: ')' /* ] */})"), 1, 2),
+              "arrow bodies keep nested arguments, strings and comments");
+        check(at(tokens, 3).lexeme == QStringLiteral("1"), "a closing bracket terminates the outer body");
+        const auto line = nm::lex(QStringLiteral("() => time // )\n"));
+        check(at(line, 0).lexeme == QStringLiteral("time // )"), "a line comment can contain delimiters");
+        bool rejected = false;
+        try {
+            nm::lex(QStringLiteral("() => time + /* open"));
+        } catch (const nm::DslSyntaxError& e) {
+            rejected = e.message() == QStringLiteral("Unterminated comment at line 1 col 14");
+        }
+        check(rejected, "an unterminated function comment points at its opener");
+    }
+
     if (g_failures == 0) {
         std::printf("ALL PASS (test_lexer)\n");
         return 0;

@@ -177,6 +177,8 @@ private:
     QJsonArray namespaceImports_;
     QJsonObject namespaceDefault_;
     bool hasNamespaceDefault_ = false;
+    QJsonObject migrationDirective_;
+    QJsonObject seedDirective_;
     bool hasShaders_ = false;
     QJsonObject shadersDirective_;
 
@@ -294,7 +296,8 @@ private:
 
     QJsonObject parseRenderDirective();
     void parseSearchDirective();
-    bool isShadersDirectiveStart() const;
+    bool isDirectiveStart(const QString& name) const;
+    void parseIntegerDirective(bool seed, bool hasOtherStatements);
     void parseShadersDirective(bool hasOtherStatements);
     void validateNamespace(const Token& token);
     QJsonArray parseBlock();
@@ -377,7 +380,12 @@ QJsonObject Parser::parseProgram() {
             parseSearchDirective();
             continue;
         }
-        if (isShadersDirectiveStart()) {
+        const bool seed = isDirectiveStart(QStringLiteral("seed"));
+        if (seed || isDirectiveStart(QStringLiteral("migration"))) {
+            parseIntegerDirective(seed, !plans.isEmpty() || !vars.isEmpty() || hasRender);
+            continue;
+        }
+        if (isDirectiveStart(QStringLiteral("shaders"))) {
             parseShadersDirective(!plans.isEmpty() || !vars.isEmpty() || hasRender);
             continue;
         }
@@ -428,6 +436,8 @@ QJsonObject Parser::parseProgram() {
     program.insert(QStringLiteral("plans"), plans);
     program.insert(QStringLiteral("render"), hasRender ? QJsonValue(render) : QJsonValue(QJsonValue::Null));
     if (!vars.isEmpty()) program.insert(QStringLiteral("vars"), vars);
+    if (!seedDirective_.isEmpty()) program.insert(QStringLiteral("seed"), seedDirective_);
+    if (!migrationDirective_.isEmpty()) program.insert(QStringLiteral("migration"), migrationDirective_);
     if (hasShaders_) program.insert(QStringLiteral("shaders"), shadersDirective_);
     if (!trailingComments.isEmpty()) program.insert(QStringLiteral("trailingComments"), trailingComments);
 
@@ -492,11 +502,39 @@ void Parser::parseSearchDirective() {
     while (peek().type == TokenType::SEMICOLON) advance();
 }
 
-bool Parser::isShadersDirectiveStart() const {
+bool Parser::isDirectiveStart(const QString& name) const {
     const Token& t = peek();
-    if (t.type != TokenType::IDENT || t.lexeme != QStringLiteral("shaders")) return false;
+    if (t.type != TokenType::IDENT || t.lexeme != name) return false;
     const QString next = typeAt(current_ + 1);
     return next != TokenType::LPAREN && next != TokenType::DOT;
+}
+
+void Parser::parseIntegerDirective(bool seed, bool hasOtherStatements) {
+    const Token directive = advance();
+    const QString code = seed ? QStringLiteral("P011") : QStringLiteral("P013");
+    const QString name = seed ? QStringLiteral("seed") : QStringLiteral("migration");
+    auto& field = seed ? seedDirective_ : migrationDirective_;
+    if (!field.isEmpty()) {
+        throw parserErrorAt(code, QStringLiteral("Only one %1 directive is allowed per program").arg(name), directive);
+    }
+    if (hasOtherStatements) {
+        throw parserErrorAt(code, QStringLiteral("'%1' directive must appear before other statements").arg(name), directive);
+    }
+    if (!hasSearch_) {
+        throw parserErrorAt(code, QStringLiteral("'%1' directive must follow the search directive").arg(name), directive);
+    }
+    const Token token = peek();
+    static const QRegularExpression digits(QStringLiteral("^[0-9]+$"));
+    bool ok = false;
+    const quint32 value = token.lexeme.toUInt(&ok);
+    if (token.type != TokenType::NUMBER || !digits.match(token.lexeme).hasMatch() || !ok || (!seed && !value)) {
+        throw parserErrorAt(code, seed ? QStringLiteral("The seed must be a whole number from 0 to 4294967295")
+                                       : QStringLiteral("The migration revision must be a whole number from 1 to 4294967295"), token);
+    }
+    advance();
+    field.insert(QStringLiteral("value"), static_cast<double>(value));
+    field.insert(QStringLiteral("loc"), ast::loc(directive.line, directive.col));
+    while (peek().type == TokenType::SEMICOLON) advance();
 }
 
 void Parser::parseShadersDirective(bool hasOtherStatements) {
@@ -1043,7 +1081,10 @@ QJsonObject Parser::parseCall() {
     call.insert(QStringLiteral("name"), nameToken.lexeme);
     call.insert(QStringLiteral("args"), args);
     call.insert(QStringLiteral("loc"), ast::loc(nameToken.line, nameToken.col));
-    if (keyword) call.insert(QStringLiteral("kwargs"), kwargs);
+    if (keyword) {
+        call.insert(QStringLiteral("kwargs"), kwargs);
+        call.insert(QStringLiteral("_kwargOrder"), QJsonArray::fromStringList(kwargOrder));
+    }
 
     const QString lexeme = nameToken.lexeme;
     if (lexeme == QStringLiteral("from")) {
@@ -1438,6 +1479,7 @@ QJsonObject Parser::transformFromInvocation(const QJsonObject& call, const Token
     if (targetCall.contains(QStringLiteral("loc"))) replacement.insert(QStringLiteral("loc"), targetCall.value(QStringLiteral("loc")));
     if (targetCall.contains(QStringLiteral("kwargs"))) {
         replacement.insert(QStringLiteral("kwargs"), targetCall.value(QStringLiteral("kwargs")).toObject());
+        replacement.insert(QStringLiteral("_kwargOrder"), targetCall.value(QStringLiteral("_kwargOrder")));
     }
     QJsonObject overrideNamespace;
     overrideNamespace.insert(QStringLiteral("name"), namespaceName);
@@ -1466,7 +1508,12 @@ void Parser::parseKwarg(QJsonObject& obj) {
         const Token t = peek();
         throw parserErrorAt(QStringLiteral("P001"), QStringLiteral("Expected expression after '='"), t);
     }
-    obj.insert(key, parseArg());
+    const Token start = peek();
+    QJsonObject value = parseArg();
+    if (key == QStringLiteral("_id") && !value.contains(QStringLiteral("loc"))) {
+        value.insert(QStringLiteral("loc"), ast::loc(start.line, start.col));
+    }
+    obj.insert(key, value);
 }
 
 QJsonObject Parser::parseAdditive() {

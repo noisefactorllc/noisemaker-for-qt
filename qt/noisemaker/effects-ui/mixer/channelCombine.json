@@ -9,17 +9,23 @@
   "params": {
     "rTex": {
       "ui": {
-        "label": "red source"
+        "label": "red source",
+        "control": "surface",
+        "category": "input"
       }
     },
     "gTex": {
       "ui": {
-        "label": "green source"
+        "label": "green source",
+        "control": "surface",
+        "category": "input"
       }
     },
     "bTex": {
       "ui": {
-        "label": "blue source"
+        "label": "blue source",
+        "control": "surface",
+        "category": "input"
       }
     },
     "rLevel": {

@@ -25,9 +25,9 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '..', '..')
-// The reference (noisemaker) commit this port is synced to. CI and scripts/parity-summary
-// read it from this line.
-const PIN = '24250c8c69610017b1413ccb9dc29a627663a790'
+// Noisemaker 2.0.0-pre.22 plus GAP-367 and its regression fix only.
+// CI and scripts/parity-summary read the exact engine revision from this line.
+const PIN = '83edbad6141c4f76184c9a22c8711ebe2365a1a3'
 
 function run(cmd, args, opts = {}) {
     const r = spawnSync(cmd, args, { stdio: 'inherit', cwd: ROOT, ...opts })

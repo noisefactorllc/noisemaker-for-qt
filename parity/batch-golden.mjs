@@ -318,7 +318,30 @@ async function applyMeshPlan (page, plan) {
 // That golden was byte-identical to a mint of the default program).
 // The wait now requires graph.source === the trimmed DSL (the demo compiles
 // `editor.value.trim()`) and !isCompiling, with the arguments in order.
-async function mintOne (page, globals, opts, dsl, graph, programName, meshes) {
+// The renderer caches an edition for the life of the page. Later fixtures
+// can add effects to the same host bundle without replacing its registry.
+async function supplyEdition (page, bundle) {
+  await page.evaluate(async ({ version, manifest, effects }) => {
+    const { Effect } = await import('/shaders/src/runtime/effect.js')
+    const renderer = window.__noisemakerCanvasRenderer
+    const provider = renderer._legacyShadersProvider ??= new Map()
+    if (!provider.has(version)) {
+      const definitions = new Map()
+      provider.set(version, {
+        manifest,
+        definitions,
+        loadEffect (id) {
+          if (!definitions.has(id)) throw new Error('Missing legacy effect: ' + id)
+          return new Effect(structuredClone(definitions.get(id)))
+        }
+      })
+    }
+    for (const [id, def] of Object.entries(effects)) provider.get(version).definitions.set(id, def)
+  }, bundle)
+}
+
+async function mintOne (page, globals, opts, dsl, graph, programName, meshes, dslPath, bundle) {
+  if (bundle) await supplyEdition(page, bundle)
   const expectedPassCount = graph.passes?.length
   // Pause and size the demo BEFORE loading the DSL, as
   // export-and-render.mjs does: a resize restarts asyncInit overlays with the
@@ -456,6 +479,10 @@ async function mintOne (page, globals, opts, dsl, graph, programName, meshes) {
       `(expected ${expectedPassCount}, now ${settled.passes}) -- possible further race, re-minting this fixture is recommended\n`)
   }
 
+  if (bundle) {
+    const version = await page.evaluate(() => window.__noisemakerRenderingPipeline.graph.shaders)
+    if (version !== bundle.version) throw new Error('Unexpected shader edition ' + version)
+  }
   if (meshes) await applyMeshPlan(page, meshes)
 
   // Verbatim copy of export-and-render.mjs's post-load size check, host
@@ -546,6 +573,26 @@ async function mintOne (page, globals, opts, dsl, graph, programName, meshes) {
     process.stderr.write(`[batch-golden] WARNING: state-respawn clear reported: ${cleared.error}\n`)
   }
 
+  const surfaces = dslPath.replace(/\.dsl$/, '.surfaces.json')
+  if (existsSync(surfaces)) {
+    const sources = JSON.parse(readFileSync(surfaces, 'utf8'))
+    for (const [name, { width, height, data }] of Object.entries(sources)) {
+      writeFileSync(join(opts.outDir, `${programName}.global_${name}.png`), encodePng(width, height, Buffer.from(data)))
+    }
+    await page.evaluate(inputs => {
+      const renderer = window.__noisemakerCanvasRenderer
+      for (const [name, { width, height, data }] of Object.entries(inputs)) {
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = height
+        const image = new ImageData(new Uint8ClampedArray(data), width, height)
+        canvas.getContext('2d').putImageData(image, 0, 0)
+        const { read, write } = renderer.pipeline.surfaces.get(name)
+        for (const id of [read, write]) renderer.updateTextureFromSource(id, canvas, { flipY: false })
+      }
+    }, sources)
+  }
+
   await page.evaluate(({ time, frames }) => {
     if (window.__noisemakerSetPausedTime) window.__noisemakerSetPausedTime(time)
     const p = window.__noisemakerRenderingPipeline
@@ -609,6 +656,12 @@ async function withSession (opts, fn) {
       !!document.getElementById('dsl-editor') && !!document.getElementById('dsl-run-btn'),
     null, { timeout: STATUS_TIMEOUT })
     await logGoldenRenderer(page)
+    // Prime the session before the first DSL load. Subsequent loads already
+    // inherit the capture time. Local feedback survives the state clear.
+    await page.evaluate(time => {
+      window.__noisemakerSetPaused(true)
+      window.__noisemakerSetPausedTime(time)
+    }, opts.time)
     return await fn(session, page, globals)
   } finally {
     await session.teardown()
@@ -630,7 +683,7 @@ async function main () {
     process.exit(2)
   }
 
-  const { exportGraph } = await import(pathToFileURL(EXPORT_GRAPH).href)
+  const { exportGraph, bootstrapReference, normalizeGraph } = await import(pathToFileURL(EXPORT_GRAPH).href)
 
   const minted = []
   const failed = []
@@ -680,7 +733,21 @@ async function main () {
         const t0 = Date.now()
         try {
           const dsl = readFileSync(dslPath, 'utf8')
-          const graph = await exportGraph(dsl)
+          let graph, bundle
+          if (/^shaders\s+1(?:\.\d+){0,2}$/m.test(dsl)) {
+            const { compileFixture, editionPin } = await import('../tools/fixture-edition.mjs')
+            const fixture = await compileFixture(await bootstrapReference(), dsl)
+            bundle = fixture.bundle
+            const definitions = {}
+            for (const [id, effect] of Object.entries(bundle.effects)) {
+              const globals = Object.entries(effect.globals || {}).filter(([, def]) => def.define)
+              definitions[id.replace('/', '.')] = Object.fromEntries(globals.map(([key, def]) => [key, def.define]))
+            }
+            graph = normalizeGraph(fixture.graph, definitions)
+            graph.shadersEdition = editionPin(bundle.version).edition
+          } else {
+            graph = await exportGraph(dsl)
+          }
           const graphPath = join(opts.outDir, `${programName}.graph.json`)
           writeFileSync(graphPath, JSON.stringify(graph, null, 2) + '\n')
 
@@ -707,7 +774,7 @@ async function main () {
           }
           let pngBuffer
           try {
-            pngBuffer = await mintOne(page, globals, opts, dsl, graph, programName, meshes)
+            pngBuffer = await mintOne(page, globals, opts, dsl, graph, programName, meshes, dslPath, bundle)
           } finally {
             if (signalPermission) await page.context().clearPermissions()
           }

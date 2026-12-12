@@ -88,9 +88,13 @@ function projectGlobal (spec) {
   if (spec.max !== undefined) out.max = spec.max
   if (spec.zero !== undefined) out.zero = spec.zero
   if (spec.choices !== undefined) out.choices = spec.choices
+  if (spec.displayOrder !== undefined) out.displayOrder = spec.displayOrder
+  if (spec.unset !== undefined) out.unset = spec.unset
+  if (spec.inheritsSeed !== undefined) out.inheritsSeed = spec.inheritsSeed
   if (spec.colorModeUniform !== undefined) out.colorModeUniform = spec.colorModeUniform
-  if (spec.ui?.control === false || spec.ui?.hidden === true) {
+  if (spec.ui?.control === false || spec.ui?.hidden === true || spec.ui?.category === 'input') {
     out.ui = {}
+    if (spec.ui.category === 'input') out.ui.category = 'input'
     if (spec.ui.control === false) out.ui.control = false
     if (spec.ui.hidden === true) out.ui.hidden = true
   }
@@ -116,6 +120,7 @@ function projectPass (pass) {
   // Execution modifiers (mostly used by agent/compute effects).
   if (pass.drawMode !== undefined) out.drawMode = pass.drawMode
   if (pass.drawBuffers !== undefined) out.drawBuffers = pass.drawBuffers
+  if (pass.viewport !== undefined) out.viewport = pass.viewport
   if (pass.count !== undefined) out.count = pass.count
   if (pass.countUniform !== undefined) out.countUniform = pass.countUniform
   if (pass.repeat !== undefined) out.repeat = pass.repeat
@@ -267,6 +272,15 @@ async function loadInstance (defPath) {
       if (!Number.isInteger(raw.version) || raw.version !== 2) {
         throw new Error(`Unsupported portable version '${raw.version}' in ${defPath}`)
       }
+      // The catalog reader validates the package, its shared includes and
+      // its aliases. A standalone Portable package cannot carry aliases.
+      const { readDefinitionJson } = await import(pathToFileURL(
+        join(REFERENCE_ROOT, 'scripts/lib/portable-catalog.mjs')))
+      const { definition, diagnostics } = readDefinitionJson(dirname(defPath), { catalog: true })
+      if (!definition || diagnostics.length) {
+        throw new Error(diagnostics.map(d => d.path + ': ' + d.message).join('\n'))
+      }
+      return { ...definition, format: raw.format, version: raw.version }
     }
     return {
       ...raw,
@@ -335,7 +349,14 @@ async function main () {
       continue
     }
     if (validateEffectDefinition) {
-      const valErrors = validateEffectDefinition(instance)
+      // Validate the runtime fields as well, including the catalog aliases
+      // that readDefinitionJson restores after package normalization.
+      let runtime = instance
+      if (defPath.endsWith('.json') && instance.format !== undefined) {
+        runtime = { ...instance }
+        for (const field of ['format', 'version', 'capabilities', 'includes', 'starter']) delete runtime[field]
+      }
+      const valErrors = validateEffectDefinition(runtime)
       if (valErrors.length > 0) {
         failed++
         errors.push(`${namespace}/${name}: validation failed:\n    ` + valErrors.join('\n    '))

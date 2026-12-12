@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <stdexcept>
 
 namespace nm {
 
@@ -126,15 +128,28 @@ QJsonValue jsParseFloat(const QJsonValue& value) {
     return QJsonValue(QJsonValue::Null);
 }
 
-// JS parseInt(value, 10) on a string: leading optional sign and digits.
-QJsonValue jsParseInt(const QJsonValue& value) {
-    if (value.isString()) {
-        static const QRegularExpression prefix(QStringLiteral("^\\s*([+-]?\\d+)"));
-        const QRegularExpressionMatch match = prefix.match(value.toString());
-        if (match.hasMatch()) return match.captured(1).toDouble();
+// CanvasRenderer converts the complete value before rounding and clamping.
+double integerInput(const QJsonValue& value) {
+    if (value.isBool()) return value.toBool() ? 1.0 : 0.0;
+    if (value.isDouble()) return value.toDouble();
+    const auto text = value.toString().trimmed();
+    bool ok = false;
+    if (text.startsWith(QLatin1Char('0')) && text.size() > 2) {
+        const auto prefix = text.at(1).toLower();
+        const int base = prefix == QLatin1Char('x') ? 16 : prefix == QLatin1Char('b') ? 2
+                       : prefix == QLatin1Char('o') ? 8 : 0;
+        if (base) {
+            const auto digits = text.mid(2);
+            static const QRegularExpression validDigits(QStringLiteral("^[0-9a-fA-F]+$"));
+            if (validDigits.match(digits).hasMatch()) {
+                const auto number = digits.toULongLong(&ok, base);
+                if (ok) return double(number);
+            }
+            return std::numeric_limits<double>::quiet_NaN();
+        }
     }
-    if (value.isDouble()) return std::trunc(value.toDouble());
-    return QJsonValue(QJsonValue::Null);
+    const auto number = text.toDouble(&ok);
+    return ok ? number : std::numeric_limits<double>::quiet_NaN();
 }
 
 } // namespace
@@ -185,15 +200,10 @@ QJsonValue convertParameterForUniform(const QJsonValue& value, const QJsonObject
         return jsTruthy(value); // JS !!value
     }
     if (type == QStringLiteral("int")) {
-        if (value.isBool()) return value.toBool() ? 1 : 0;
-        if (value.isDouble()) {
-            const double d = value.toDouble();
-            if (!std::isfinite(d)) return QJsonValue(QJsonValue::Null);
-            double rounded = nm::discrete::jsMathRound(d);
-            if (rounded == 0.0) rounded = 0.0;
-            return rounded;
-        }
-        return jsParseInt(value);
+        const auto result = discrete::coerce(integerInput(value), spec.value(QStringLiteral("min")),
+                                             spec.value(QStringLiteral("max")));
+        if (!result.ok) throw std::range_error(result.error.toStdString());
+        return result.value;
     }
     if (type == QStringLiteral("float")) {
         return jsParseFloat(value);

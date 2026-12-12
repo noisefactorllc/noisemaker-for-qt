@@ -10,7 +10,8 @@
     "diffuseTex": {
       "ui": {
         "label": "diffuse map",
-        "category": "boids"
+        "category": "input",
+        "control": "surface"
       }
     },
     "separation": {
@@ -91,7 +92,12 @@
         "control": "slider",
         "category": "motion"
       }
+    },
+    "stateSize": {
+      "ui": {
+        "control": false
+      }
     }
   },
-  "help": "# flock\n\n2D \"Boids\" flocking agent simulation\n\n## Description\n\nAgents follow classic flocking rules:\n- **Separation**: Steer to avoid crowding neighbors\n- **Alignment**: Steer towards average heading of neighbors\n- **Cohesion**: Steer towards average position of neighbors\n\n## Parameters\n\n| Parameter | Type | Default | Range | Description |\n|-----------|------|---------|-------|-------------|\n| diffuseTex | surface | none | - | Particle color map; none preserves the existing particle color |\n| separation | float | 2 | 0-5 | Separation |\n| alignment | float | 1 | 0-5 | Alignment |\n| cohesion | float | 1 | 0-5 | Cohesion |\n| perceptionRadius | float | 50 | 10-200 | Perception |\n| separationRadius | float | 25 | 5-100 | Separation radius |\n| maxSpeed | float | 4 | 0.5-10 | Max speed |\n| maxForce | float | 0.3 | 0.01-1 | Max force |\n| boundaryMode | int | wrap | wrap/softWall | Boundary |\n| wallMargin | float | 50 | 10-200 | Wall margin |\n| noiseWeight | float | 0.1 | 0-1 | Noise |\n"
+  "help": "# flock\n\n2D \"Boids\" flocking agent simulation\n\n## Description\n\nAgents follow classic flocking rules:\n- **Separation**: Steer to avoid crowding neighbors\n- **Alignment**: Steer towards average heading of neighbors\n- **Cohesion**: Steer towards average position of neighbors\n\n## Parameters\n\n| Parameter | Type | Default | Range | Description |\n|-----------|------|---------|-------|-------------|\n| diffuseTex | surface | none | - | Particle color map; none preserves the existing particle color |\n| separation | float | 2 | 0-5 | Separation |\n| alignment | float | 1 | 0-5 | Alignment |\n| cohesion | float | 1 | 0-5 | Cohesion |\n| perceptionRadius | int | 50 | 10-200 | Perception |\n| separationRadius | int | 25 | 5-100 | Separation radius |\n| maxSpeed | float | 4 | 0.5-10 | Max speed |\n| maxForce | float | 0.3 | 0.01-1 | Max force |\n| boundaryMode | int | wrap | wrap/softWall | Boundary |\n| wallMargin | int | 50 | 10-200 | Wall margin |\n| noiseWeight | float | 0.1 | 0-1 | Noise |\n| stateSize | int | 256 | - | Particle state texture size, inherited from upstream pointsEmit (no UI control) |\n"
 }

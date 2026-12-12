@@ -312,11 +312,32 @@ void testParams() {
           "effects without asyncInit have no params");
 }
 
+void testOverlayInputs(nm::EffectRegistry& registry) {
+    nm::Backend backend;
+    const QSize size(64, 64);
+    backend.setup(nullptr, kDataRoot, size);
+    nm::AsyncOverlays overlays;
+    for (const QString& name : {QStringLiteral("fibers"), QStringLiteral("scratches"), QStringLiteral("strayHair")}) {
+        const auto graph = nm::compileGraph(
+            QStringLiteral("search synth, filter\nnoise().%1().write(o0)\nrender(o0)").arg(name), registry);
+        check(nm::asyncOverlayTextureIds(graph).isEmpty() && overlays.sync(backend, graph, size, {}) == 0
+              && overlays.textureIds().isEmpty(), "GPU effect without overlay input starts no CPU trace");
+        backend.render(graph, 0.25);
+        check(!backend.readSurface().isNull() && !backend.overlayTracesPending(), "GPU overlay renders directly");
+    }
+    const auto keyed = nm::compileGraph(
+        QStringLiteral("search synth, filter\nshaders 1\nnoise().fibers(_id: \"paper\").write(o0)\nrender(o0)"), registry);
+    const QStringList ids{QStringLiteral("id_paper@filter.fibers_overlayTex")};
+    check(nm::asyncOverlayTextureIds(keyed) == ids && nm::Backend::externalTextureIds(keyed).isEmpty()
+          && overlays.sync(backend, keyed, size, {}) == 1 && overlays.textureIds() == ids,
+          "legacy trace writes the keyed private overlay and keeps it separate from media inputs");
+}
+
 void testSync(nm::EffectRegistry& registry) {
     nm::Backend backend;
     backend.setup(nullptr, kDataRoot, QSize(64, 64));
     nm::Graph graph = nm::compileGraph(
-        QStringLiteral("search filter, synth\nsolid(color: #000000).fibers(density: 1).write(o0)\nrender(o0)"), registry);
+        QStringLiteral("search filter, synth\nshaders 1\nsolid(color: #000000).fibers(density: 1).write(o0)\nrender(o0)"), registry);
     nm::AsyncOverlays overlays;
     const QSize size(64, 64);
     const int first = overlays.sync(backend, graph, size, {});
@@ -374,7 +395,7 @@ void testRender(nm::EffectRegistry& registry) {
     nm::Backend backend;
     backend.setup(nullptr, kDataRoot, size);
     nm::Graph graph = nm::compileGraph(
-        QStringLiteral("search filter, synth\nsolid(color: #000000).fibers(density: 1).write(o0)\nrender(o0)"), registry);
+        QStringLiteral("search filter, synth\nshaders 1\nsolid(color: #000000).fibers(density: 1).write(o0)\nrender(o0)"), registry);
     backend.render(graph, 0.25);
     const QImage first = backend.readSurface().convertToFormat(QImage::Format_RGBA8888);
 
@@ -434,7 +455,7 @@ void testHostOverlay(nm::EffectRegistry& registry) {
     nm::Backend backend;
     backend.setup(nullptr, kDataRoot, size);
     nm::Graph graph = nm::compileGraph(
-        QStringLiteral("search filter, synth\nsolid(color: #000000).fibers(density: 1).write(o0)\nrender(o0)"), registry);
+        QStringLiteral("search filter, synth\nshaders 1\nsolid(color: #000000).fibers(density: 1).write(o0)\nrender(o0)"), registry);
     check(nm::asyncOverlayTextureIds(graph) == QStringList{overlayId}
               && nm::asyncOverlayTextureIds(nm::compileGraph(
                      QStringLiteral("search synth\nsolid(color: #000000).write(o0)\nrender(o0)"), registry)).isEmpty(),
@@ -476,7 +497,7 @@ void testHostOverlay(nm::EffectRegistry& registry) {
           "a graph without the node leaves the host texture in place");
 }
 
-const char* const kFibers = "search filter, synth\nsolid(color: #000000).fibers(density: 1).write(o0)\nrender(o0)";
+const char* const kFibers = "search filter, synth\nshaders 1\nsolid(color: #000000).fibers(density: 1).write(o0)\nrender(o0)";
 
 double secondsSince(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -960,6 +981,7 @@ int main(int argc, char** argv) {
     testUploadConversion();
     testOverlays();
     testParams();
+    testOverlayInputs(registry);
     testSync(registry);
     testRender(registry);
     testHostOverlay(registry);

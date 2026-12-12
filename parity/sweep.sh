@@ -83,7 +83,21 @@ RESULTS="$(mktemp -t noisemaker-for-qt-ledger.XXXXXX)"
 CANDIDATE_NAMES="$(mktemp -t noisemaker-for-qt-candidates.XXXXXX)"
 GOLDEN_LIST="$(mktemp -t noisemaker-for-qt-goldenlist.XXXXXX)"
 BATCH_MANIFEST="$(mktemp -t noisemaker-for-qt-batch.XXXXXX)"
-trap 'rm -f "$RESULTS" "$CANDIDATE_NAMES" "$GOLDEN_LIST" "$BATCH_MANIFEST"' EXIT
+ROUTED=""
+cleanup_sweep() {
+	rm -f "$RESULTS" "$CANDIDATE_NAMES" "$GOLDEN_LIST" "$BATCH_MANIFEST"
+	if [ -n "$ROUTED" ]; then rm -rf "$ROUTED"; fi
+}
+trap cleanup_sweep EXIT
+# Standalone harness fixtures have no authority catalog. The full port
+# always stages the reviewed input set and checks all compiler witnesses.
+export NM_PROGRAMS_DIR="$ROOT/parity/programs"
+if [ -f "$ROOT/scripts/test" ] || [ -f "$ROOT/parity/effect-fixture-coverage.json" ]; then
+	mkdir -p "$ROOT/parity/out" || exit 1
+	ROUTED="$(mktemp -d "$ROOT/parity/out/inputs.XXXXXXXX")" || exit 1
+	NM_RENDER="$NM_RENDER" node "$ROOT/tools/fixture-routing.mjs" "$ROUTED" || exit 1
+	export NM_PROGRAMS_DIR="$ROUTED"
+fi
 record_result() {
 	printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" >> "$RESULTS"
 }
@@ -396,7 +410,7 @@ reason_for() {
 mint_failed=0
 if [ "${SKIP_GOLDEN:-0}" != "1" ]; then
 	: > "$GOLDEN_LIST"
-	for dsl in "$ROOT"/parity/programs/*.dsl; do
+	for dsl in "$NM_PROGRAMS_DIR"/*.dsl; do
 		name=$(basename "$dsl" .dsl)
 		in_cases "$name" || continue
 		is_defer "$name" && continue
@@ -413,7 +427,7 @@ if [ "${SKIP_GOLDEN:-0}" != "1" ]; then
 			mint_failed=1
 		fi
 	fi
-	for dsl in "$ROOT"/parity/programs/*.dsl; do
+	for dsl in "$NM_PROGRAMS_DIR"/*.dsl; do
 		name=$(basename "$dsl" .dsl)
 		in_cases "$name" || continue
 		is_timed "$name" || continue
@@ -432,7 +446,7 @@ fi
 batch_rc=0
 if [ "${SKIP_RENDER:-0}" != "1" ]; then
 	: > "$CANDIDATE_NAMES"
-	for dsl in "$ROOT"/parity/programs/*.dsl; do
+	for dsl in "$NM_PROGRAMS_DIR"/*.dsl; do
 		name=$(basename "$dsl" .dsl)
 		in_cases "$name" || continue
 		is_defer "$name" && continue
@@ -443,11 +457,11 @@ if [ "${SKIP_RENDER:-0}" != "1" ]; then
 	if [ -s "$CANDIDATE_NAMES" ]; then
 		if [ "${NM_LIVE_DSL:-0}" = "1" ]; then
 			while IFS= read -r name; do
-				dsl="$ROOT/parity/programs/$name.dsl"
+				dsl="$NM_PROGRAMS_DIR/$name.dsl"
 				cand="$ROOT/parity/out/$name.candidate.png"
 				rm -f "$cand"
 				mesh_args=()
-				[ -f "$ROOT/parity/programs/$name.obj" ] && mesh_args=(--mesh "$ROOT/parity/programs/$name.obj")
+				[ -f "$NM_PROGRAMS_DIR/$name.obj" ] && mesh_args=(--mesh "$NM_PROGRAMS_DIR/$name.obj")
 				# The host pixels the reference sampled (<name>.<texId>.png), as run.sh passes them.
 				external_args=()
 				for texture in "$ROOT/parity/out/$name".*_step_*.png; do
@@ -458,6 +472,14 @@ if [ "${SKIP_RENDER:-0}" != "1" ]; then
 					[[ "$texture_id" =~ ^[A-Za-z][A-Za-z0-9]*_step_[0-9]+$ ]] || continue
 					external_args+=(--external-texture "$texture_id=$texture")
 				done
+				if [ -f "$NM_PROGRAMS_DIR/$name.surfaces.json" ]; then
+					for texture in "$ROOT/parity/out/$name".global_o*.png; do
+						[ -f "$texture" ] || continue
+						texture_id="${texture##*/}"
+						texture_id="${texture_id#"$name".}"
+						external_args+=(--external-texture "${texture_id%.png}=$texture")
+					done
+				fi
 				# The reference's asyncInit overlays, as run.sh passes them.
 				if [ "${NM_REFERENCE_OVERLAYS:-0}" = "1" ]; then
 					for texture in "$ROOT/parity/out/$name".node_*.png; do
@@ -492,7 +514,7 @@ fi
 
 # --- PHASE 3: grade every program -------------------------------------------
 pass=0; fail=0; skip=0; failed=""
-for dsl in "$ROOT"/parity/programs/*.dsl; do
+for dsl in "$NM_PROGRAMS_DIR"/*.dsl; do
 	name=$(basename "$dsl" .dsl)
 	in_cases "$name" || continue
 

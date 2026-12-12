@@ -1,10 +1,395 @@
 {
-  "reference_commit": "24250c8c69610017b1413ccb9dc29a627663a790",
-  "reference_manifest_sha256": "05c4d7b7744837ae90a3bb4c89e5403ff09448a74d9d7e824abb3d719ad3314e",
-  "fixture_count": 394,
-  "compiled_fixture_graph_count": 394,
-  "authority_effect_count": 210,
-  "effects_with_fixture_count": 210,
+  "reference_commit": "83edbad6141c4f76184c9a22c8711ebe2365a1a3",
+  "reference_manifest_sha256": "acdfa68b5b893394e5ec9e1436ab025b36bf17d11bce801eb8e2c32d9eafb30f",
+  "route_sha256": "9b7783f903ff9aa75debc464380a79d72cb932539d19bf14b2d524eece9f07bc",
+  "render_fixtures": [
+    "adjust.dsl",
+    "alphaMask.dsl",
+    "applyMode.dsl",
+    "authority-attractor.dsl",
+    "authority-billboard.dsl",
+    "authority-buddhabrot.dsl",
+    "authority-dla.dsl",
+    "authority-flock.dsl",
+    "authority-flow.dsl",
+    "authority-hydraulic.dsl",
+    "authority-landscape.dsl",
+    "authority-lenia.dsl",
+    "authority-life.dsl",
+    "authority-meshRender.dsl",
+    "authority-physarum.dsl",
+    "authority-physical.dsl",
+    "authority-pointsEmit.dsl",
+    "authority-renderLit3d.dsl",
+    "bitwise.dsl",
+    "blendMode.dsl",
+    "bloom.dsl",
+    "blur.dsl",
+    "bulge.dsl",
+    "celShading.dsl",
+    "cell.dsl",
+    "cellNoise.dsl",
+    "cellRefract.dsl",
+    "cellSplit.dsl",
+    "cellularAutomata.dsl",
+    "centerMask.dsl",
+    "channel.dsl",
+    "channelCombine.dsl",
+    "chroma.dsl",
+    "chromaticAberration.dsl",
+    "chrome.dsl",
+    "chromeLiquid.dsl",
+    "classicKaleido.dsl",
+    "classicShapes3d.dsl",
+    "clouds.dsl",
+    "cnd_bitEffects.dsl",
+    "cnd_caustic.dsl",
+    "cnd_fractal.dsl",
+    "cnd_moodscape.dsl",
+    "cnd_noise.dsl",
+    "cnd_noise3d.dsl",
+    "cnd_shapes.dsl",
+    "coalesce.dsl",
+    "colorLab.dsl",
+    "colorReplace.dsl",
+    "composite.dsl",
+    "convolutionFeedback.dsl",
+    "convolutionFeedbackNoFeedback.dsl",
+    "corrupt.dsl",
+    "coverage-heightGrid.dsl",
+    "craquelure.dsl",
+    "craquelureBig.dsl",
+    "crt.dsl",
+    "curl.dsl",
+    "curlSeeded.dsl",
+    "degauss.dsl",
+    "deriv.dsl",
+    "directionalBlur.dsl",
+    "directionalBlurAngled.dsl",
+    "directionalBlurDefault.dsl",
+    "distortion.dsl",
+    "dither.dsl",
+    "ditherErrorDiffusion.dsl",
+    "ditherReferenceErrorDiffusion.dsl",
+    "edge.dsl",
+    "edgeContour.dsl",
+    "edgeReferenceContour.dsl",
+    "effects.dsl",
+    "effects_cga.dsl",
+    "effects_sobel.dsl",
+    "emboss.dsl",
+    "embossAngle.dsl",
+    "embossGray.dsl",
+    "embossReferenceGray.dsl",
+    "extrude.dsl",
+    "extrudeBlocksRandom.dsl",
+    "extrudePyramids.dsl",
+    "extrudePyramidsLuminance.dsl",
+    "extrudePyramidsRandomReference.dsl",
+    "feedback.dsl",
+    "fibers.dsl",
+    "filter3dFlow3d.dsl",
+    "filter3dPalette3d.dsl",
+    "flipMirror.dsl",
+    "focusBlur.dsl",
+    "funcBoolean.dsl",
+    "funcChainScoped.dsl",
+    "funcHiddenParam.dsl",
+    "funcNumeric.dsl",
+    "funcStateValues.dsl",
+    "funcVolumeSize.dsl",
+    "fxaa.dsl",
+    "gabor.dsl",
+    "glitch.dsl",
+    "glowingEdge.dsl",
+    "glyphMap.dsl",
+    "grade.dsl",
+    "gradient.dsl",
+    "grain.dsl",
+    "grime.dsl",
+    "halftone.dsl",
+    "halftoneCircle.dsl",
+    "halftoneMono.dsl",
+    "halftoneMonoDot.dsl",
+    "halftoneReferenceMonoCircle.dsl",
+    "halftoneReferenceMonoDot.dsl",
+    "halftoneReferenceMonoLine.dsl",
+    "hatch.dsl",
+    "hatchChalk.dsl",
+    "hatchCharcoal.dsl",
+    "hatchConte.dsl",
+    "hatchCrosshatch.dsl",
+    "hatchPencil.dsl",
+    "hatchReferenceChalkCharcoal.dsl",
+    "hatchReferenceCharcoal.dsl",
+    "hatchReferenceColoredPencil.dsl",
+    "hatchReferenceColoredPencilLeftDiag.dsl",
+    "hatchReferenceConte.dsl",
+    "hatchReferenceCrosshatch.dsl",
+    "hatchReferencePen.dsl",
+    "highPass.dsl",
+    "highPassMono.dsl",
+    "historicPalette.dsl",
+    "invert.dsl",
+    "invertSolarize.dsl",
+    "julia.dsl",
+    "lens.dsl",
+    "lensDistortion.dsl",
+    "lensFlare.dsl",
+    "lensFlareMovie.dsl",
+    "lensFlarePrime105.dsl",
+    "lensFlarePrime35.dsl",
+    "lensFlareReferenceMovie.dsl",
+    "lensFlareReferencePrime105.dsl",
+    "lensFlareReferencePrime35.dsl",
+    "lensFlareReferenceZoom.dsl",
+    "lensWarp.dsl",
+    "lightLeak.dsl",
+    "lighting.dsl",
+    "lightingHeightMap.dsl",
+    "lightingRefl.dsl",
+    "loopBegin.dsl",
+    "loopEnd.dsl",
+    "lowPoly.dsl",
+    "lowPolyDistance2.dsl",
+    "lowPolyDistance3.dsl",
+    "lowPolyFlat.dsl",
+    "lowPolyReferenceDistance2.dsl",
+    "lowPolyReferenceDistance3.dsl",
+    "lowPolyReferenceEdges.dsl",
+    "lowPolyReferenceFlat.dsl",
+    "lowPolyStainedGlass.dsl",
+    "mandala.dsl",
+    "mandelbrot.dsl",
+    "mashup.dsl",
+    "media.dsl",
+    "median.dsl",
+    "medianGradient.dsl",
+    "medianRadius1.dsl",
+    "medianRadius2.dsl",
+    "meshLoaderPreview.dsl",
+    "mnca.dsl",
+    "modPattern.dsl",
+    "morphology.dsl",
+    "morphologyDilateRound.dsl",
+    "morphologyErodeSquare.dsl",
+    "morphologyReferenceDilateRound.dsl",
+    "morphologyReferenceErodeRound.dsl",
+    "morphologyReferenceErodeSquare.dsl",
+    "morphologyRound.dsl",
+    "mosaicTiles.dsl",
+    "mosaicTilesGapBackground.dsl",
+    "mosaicTilesGapUnaltered.dsl",
+    "mosaicTilesReferenceMosaic.dsl",
+    "mosaicTilesReferenceShifted.dsl",
+    "mosaicTilesShifted.dsl",
+    "motionBlur.dsl",
+    "navierStokes.dsl",
+    "newton.dsl",
+    "noise.dsl",
+    "normalMap.dsl",
+    "normalize.dsl",
+    "octaveWarp.dsl",
+    "oilPaint.dsl",
+    "oilPaintDryBrush.dsl",
+    "oilPaintFacet.dsl",
+    "oilPaintFresco.dsl",
+    "oilPaintKnife.dsl",
+    "oilPaintReferenceDaubs.dsl",
+    "oilPaintReferenceDryBrush.dsl",
+    "oilPaintReferenceFacet.dsl",
+    "oilPaintReferenceFresco.dsl",
+    "oilPaintReferenceKnife.dsl",
+    "oilPaintReferenceSponge.dsl",
+    "oilPaintSponge.dsl",
+    "osc2d.dsl",
+    "osd.dsl",
+    "outline.dsl",
+    "palette.dsl",
+    "parallax.dsl",
+    "parallaxHeightMap.dsl",
+    "patchwork.dsl",
+    "patchworkLight.dsl",
+    "pattern.dsl",
+    "patternMix.dsl",
+    "perlin.dsl",
+    "photocopy.dsl",
+    "photocopyDark.dsl",
+    "pinch.dsl",
+    "pixelSort.dsl",
+    "pixels.dsl",
+    "plasticWrap.dsl",
+    "plasticWrapDirected.dsl",
+    "plasticWrapDirectedReference.dsl",
+    "plasticWrapGloss.dsl",
+    "polar.dsl",
+    "polygon.dsl",
+    "pondRipples.dsl",
+    "pondRipplesAround.dsl",
+    "pondRipplesClamp.dsl",
+    "pondRipplesOut.dsl",
+    "pondRipplesReferenceAround.dsl",
+    "pondRipplesReferenceOut.dsl",
+    "pondRipplesReferencePond.dsl",
+    "pondRipplesRepeat.dsl",
+    "pondRipplesSpeed.dsl",
+    "pondRipplesSpeedNeg.dsl",
+    "posterize.dsl",
+    "prismaticAberration.dsl",
+    "reactionDiffusion.dsl",
+    "refract.dsl",
+    "reindex.dsl",
+    "relief.dsl",
+    "reliefNotePaper.dsl",
+    "reliefPlaster.dsl",
+    "reliefReferenceBas.dsl",
+    "reliefReferenceNotePaper.dsl",
+    "reliefReferencePlaster.dsl",
+    "remap.dsl",
+    "remap_zone.dsl",
+    "renderCubemap3d.dsl",
+    "renderCubemapSurface.dsl",
+    "repeat.dsl",
+    "reverb.dsl",
+    "ridge.dsl",
+    "roll.dsl",
+    "rotate.dsl",
+    "sacredGeometry.dsl",
+    "scale.dsl",
+    "scanlineError.dsl",
+    "scatter.dsl",
+    "scatterAniso.dsl",
+    "scatterClumped.dsl",
+    "scatterDarkenOnly.dsl",
+    "scatterLightenOnly.dsl",
+    "scatterReferenceAnisotropic.dsl",
+    "scatterReferenceClumped.dsl",
+    "scatterReferenceDarken.dsl",
+    "scatterReferenceLighten.dsl",
+    "scatterReferenceNormal.dsl",
+    "scope.dsl",
+    "scratches.dsl",
+    "scroll.dsl",
+    "seamless.dsl",
+    "shadow.dsl",
+    "shape.dsl",
+    "shapeMask.dsl",
+    "shapeMixer.dsl",
+    "shapeMixer_simplex.dsl",
+    "shapeMixer_sine.dsl",
+    "shapeMixer_vnoise.dsl",
+    "sharpen.dsl",
+    "simpleAberration.dsl",
+    "sine.dsl",
+    "skew.dsl",
+    "smooth.dsl",
+    "smoothstep.dsl",
+    "snow.dsl",
+    "sobel.dsl",
+    "spatter.dsl",
+    "spectrum.dsl",
+    "spinBlur.dsl",
+    "spinBlurCentered.dsl",
+    "spinBlurDefault.dsl",
+    "spinBlurOffCenter.dsl",
+    "spiral.dsl",
+    "splat.dsl",
+    "split.dsl",
+    "spookyTicker.dsl",
+    "stamp.dsl",
+    "stampTorn.dsl",
+    "statefulInstances.dsl",
+    "statefulInstancesCrossEffect.dsl",
+    "statefulInstancesDefaultZoom.dsl",
+    "statefulInstancesMiddle.dsl",
+    "statefulInstancesWatercolor.dsl",
+    "statefulSharedLoop.dsl",
+    "step.dsl",
+    "stipple.dsl",
+    "stippleMezzoDots.dsl",
+    "stippleMezzoLines.dsl",
+    "stippleReferenceMezzoDots.dsl",
+    "stippleReferenceMezzoLines.dsl",
+    "stippleReferenceMezzoStrokes.dsl",
+    "stippleReferencePointillize.dsl",
+    "stippleReferenceReticulation.dsl",
+    "stippleReticulation.dsl",
+    "stippleStrokes.dsl",
+    "strayHair.dsl",
+    "strokes.dsl",
+    "strokesDark.dsl",
+    "strokesReferenceAngled.dsl",
+    "strokesReferenceDark.dsl",
+    "strokesReferenceSmudge.dsl",
+    "strokesReferenceSprayed.dsl",
+    "strokesReferenceSumiE.dsl",
+    "strokesSmudge.dsl",
+    "strokesSprayed.dsl",
+    "strokesSumiE.dsl",
+    "subdivide.dsl",
+    "synth3dCell3d.dsl",
+    "synth3dCellularAutomata3d.dsl",
+    "synth3dFlythrough3d.dsl",
+    "synth3dFractal3d.dsl",
+    "synth3dNoise3d.dsl",
+    "synth3dReactionDiffusion3d.dsl",
+    "synth3dShape3d.dsl",
+    "temporalAberration.dsl",
+    "testPattern.dsl",
+    "tetraColorArray.dsl",
+    "tetraCosine.dsl",
+    "text.dsl",
+    "texture.dsl",
+    "textureClumped.dsl",
+    "textureContrasty.dsl",
+    "textureEnlarged.dsl",
+    "textureHorizontal.dsl",
+    "textureReferenceClumped.dsl",
+    "textureReferenceContrasty.dsl",
+    "textureReferenceEnlarged.dsl",
+    "textureReferenceHorizontal.dsl",
+    "textureReferenceRegular.dsl",
+    "textureReferenceSoft.dsl",
+    "textureReferenceSpeckle.dsl",
+    "textureReferenceSprinkles.dsl",
+    "textureReferenceStippled.dsl",
+    "textureReferenceVertical.dsl",
+    "textureRegular.dsl",
+    "textureSoft.dsl",
+    "textureSpeckle.dsl",
+    "textureSprinkles.dsl",
+    "textureStippled.dsl",
+    "textureVertical.dsl",
+    "threshold.dsl",
+    "thresholdMix.dsl",
+    "tile.dsl",
+    "tint.dsl",
+    "translate.dsl",
+    "tunnel.dsl",
+    "unsharpMask.dsl",
+    "uvRemap.dsl",
+    "vaseline.dsl",
+    "vignette.dsl",
+    "warp.dsl",
+    "watercolor.dsl",
+    "watercolorGrain.dsl",
+    "waves.dsl",
+    "wind.dsl",
+    "windMethodBlastFromRight.dsl",
+    "windMethodStaggerFromLeft.dsl",
+    "windMethodStaggerFromRight.dsl",
+    "windMethodWind.dsl",
+    "windMethodWindFromLeft.dsl",
+    "windMethodWindFromRight.dsl",
+    "windStagger.dsl",
+    "wobble.dsl",
+    "wormhole.dsl",
+    "zoomBlur.dsl"
+  ],
+  "fixture_count": 382,
+  "compiled_fixture_graph_count": 382,
+  "authority_effect_count": 203,
+  "effects_with_fixture_count": 203,
   "effects_with_no_fixture": [],
   "authority_backed_exclusions": [],
   "headless_signal_input_scope": {
@@ -16,23 +401,8 @@
     "classicNoisedeck.bitEffects": [
       "cnd_bitEffects.dsl"
     ],
-    "classicNoisedeck.caustic": [
-      "cnd_caustic.dsl"
-    ],
-    "classicNoisedeck.cellNoise": [
-      "cellNoise.dsl"
-    ],
-    "classicNoisedeck.cellRefract": [
-      "cellRefract.dsl"
-    ],
-    "classicNoisedeck.coalesce": [
-      "coalesce.dsl"
-    ],
     "classicNoisedeck.colorLab": [
       "colorLab.dsl"
-    ],
-    "classicNoisedeck.composite": [
-      "composite.dsl"
     ],
     "classicNoisedeck.effects": [
       "effects.dsl",
@@ -45,23 +415,8 @@
     "classicNoisedeck.glitch": [
       "glitch.dsl"
     ],
-    "classicNoisedeck.kaleido": [
-      "classicKaleido.dsl"
-    ],
     "classicNoisedeck.lensDistortion": [
       "lensDistortion.dsl"
-    ],
-    "classicNoisedeck.moodscape": [
-      "cnd_moodscape.dsl"
-    ],
-    "classicNoisedeck.noise": [
-      "cnd_noise.dsl"
-    ],
-    "classicNoisedeck.noise3d": [
-      "cnd_noise3d.dsl"
-    ],
-    "classicNoisedeck.refract": [
-      "refract.dsl"
     ],
     "classicNoisedeck.shapeMixer": [
       "shapeMixer.dsl",
@@ -69,14 +424,8 @@
       "shapeMixer_sine.dsl",
       "shapeMixer_vnoise.dsl"
     ],
-    "classicNoisedeck.shapes": [
-      "cnd_shapes.dsl"
-    ],
     "classicNoisedeck.shapes3d": [
       "classicShapes3d.dsl"
-    ],
-    "classicNoisedeck.splat": [
-      "splat.dsl"
     ],
     "filter.adjust": [
       "adjust.dsl"
@@ -95,6 +444,9 @@
     ],
     "filter.celShading": [
       "celShading.dsl"
+    ],
+    "filter.cellRefract": [
+      "cellRefract.dsl"
     ],
     "filter.channel": [
       "channel.dsl"
@@ -225,6 +577,9 @@
       "invert.dsl",
       "invertSolarize.dsl"
     ],
+    "filter.kaleido": [
+      "classicKaleido.dsl"
+    ],
     "filter.lens": [
       "lens.dsl"
     ],
@@ -316,6 +671,7 @@
       "outline.dsl"
     ],
     "filter.palette": [
+      "cnd_shapes.dsl",
       "palette.dsl"
     ],
     "filter.parallax": [
@@ -365,6 +721,9 @@
     ],
     "filter.prismaticAberration": [
       "prismaticAberration.dsl"
+    ],
+    "filter.refract": [
+      "refract.dsl"
     ],
     "filter.reindex": [
       "reindex.dsl"
@@ -607,6 +966,12 @@
     "mixer.channelCombine": [
       "channelCombine.dsl"
     ],
+    "mixer.coalesce": [
+      "coalesce.dsl"
+    ],
+    "mixer.composite": [
+      "composite.dsl"
+    ],
     "mixer.distortion": [
       "distortion.dsl"
     ],
@@ -635,42 +1000,37 @@
       "uvRemap.dsl"
     ],
     "points.attractor": [
-      "pointsAttractor.dsl"
+      "authority-attractor.dsl"
     ],
     "points.buddhabrot": [
-      "pointsBuddhabrot.dsl"
+      "authority-buddhabrot.dsl"
     ],
     "points.dla": [
-      "pointsDla.dsl"
+      "authority-dla.dsl"
     ],
     "points.flock": [
-      "pointsFlock.dsl"
+      "authority-flock.dsl"
     ],
     "points.flow": [
-      "agentsPoints.dsl",
-      "agentsPointsState256.dsl"
+      "authority-flow.dsl"
     ],
     "points.heightGrid": [
-      "heightGrid_billboard.dsl",
-      "heightGrid_billboard_alpha.dsl",
-      "heightGrid_pointsRender_perspective.dsl"
+      "coverage-heightGrid.dsl"
     ],
     "points.hydraulic": [
-      "pointsHydraulic.dsl"
+      "authority-hydraulic.dsl"
     ],
     "points.lenia": [
-      "pointsLenia.dsl"
+      "authority-lenia.dsl"
     ],
     "points.life": [
-      "pointsLife.dsl"
+      "authority-life.dsl"
     ],
     "points.physarum": [
-      "funcNodeScoped.dsl",
-      "physarum.dsl",
-      "physarumNoSense.dsl"
+      "authority-physarum.dsl"
     ],
     "points.physical": [
-      "pointsPhysical.dsl"
+      "authority-physical.dsl"
     ],
     "render.loopBegin": [
       "loopBegin.dsl",
@@ -683,61 +1043,43 @@
       "statefulSharedLoop.dsl"
     ],
     "render.meshLoader": [
-      "meshLoaderDefault.dsl",
-      "meshLoaderPreview.dsl",
-      "meshRenderParams.dsl",
-      "meshRenderWireframe.dsl",
-      "statefulSharedMesh.dsl",
-      "statefulSharedMeshCrossChain.dsl"
+      "authority-meshRender.dsl",
+      "meshLoaderPreview.dsl"
     ],
     "render.meshRender": [
-      "meshLoaderDefault.dsl",
-      "meshRenderCustom.dsl",
-      "meshRenderEmpty.dsl",
-      "meshRenderParams.dsl",
-      "meshRenderWireframe.dsl",
-      "statefulSharedMesh.dsl",
-      "statefulSharedMeshCrossChain.dsl"
+      "authority-meshRender.dsl"
     ],
     "render.pointsBillboardRender": [
-      "heightGrid_billboard.dsl",
-      "heightGrid_billboard_alpha.dsl"
+      "authority-billboard.dsl",
+      "coverage-heightGrid.dsl"
     ],
     "render.pointsEmit": [
-      "agentsPoints.dsl",
-      "agentsPointsState256.dsl",
-      "funcNodeScoped.dsl",
-      "heightGrid_billboard.dsl",
-      "heightGrid_billboard_alpha.dsl",
-      "heightGrid_pointsRender_perspective.dsl",
-      "physarum.dsl",
-      "physarumNoSense.dsl",
-      "pointsAttractor.dsl",
-      "pointsBuddhabrot.dsl",
-      "pointsDla.dsl",
-      "pointsFlock.dsl",
-      "pointsHydraulic.dsl",
-      "pointsLenia.dsl",
-      "pointsLife.dsl",
-      "pointsPhysical.dsl",
-      "pointsRenderOnly.dsl"
+      "authority-attractor.dsl",
+      "authority-billboard.dsl",
+      "authority-buddhabrot.dsl",
+      "authority-dla.dsl",
+      "authority-flock.dsl",
+      "authority-flow.dsl",
+      "authority-hydraulic.dsl",
+      "authority-lenia.dsl",
+      "authority-life.dsl",
+      "authority-physarum.dsl",
+      "authority-physical.dsl",
+      "authority-pointsEmit.dsl",
+      "coverage-heightGrid.dsl"
     ],
     "render.pointsRender": [
-      "agentsPoints.dsl",
-      "agentsPointsState256.dsl",
-      "funcNodeScoped.dsl",
-      "heightGrid_pointsRender_perspective.dsl",
-      "physarum.dsl",
-      "physarumNoSense.dsl",
-      "pointsAttractor.dsl",
-      "pointsBuddhabrot.dsl",
-      "pointsDla.dsl",
-      "pointsFlock.dsl",
-      "pointsHydraulic.dsl",
-      "pointsLenia.dsl",
-      "pointsLife.dsl",
-      "pointsPhysical.dsl",
-      "pointsRenderOnly.dsl"
+      "authority-attractor.dsl",
+      "authority-buddhabrot.dsl",
+      "authority-dla.dsl",
+      "authority-flock.dsl",
+      "authority-flow.dsl",
+      "authority-hydraulic.dsl",
+      "authority-lenia.dsl",
+      "authority-life.dsl",
+      "authority-physarum.dsl",
+      "authority-physical.dsl",
+      "authority-pointsEmit.dsl"
     ],
     "render.render3d": [
       "filter3dFlow3d.dsl",
@@ -758,17 +1100,17 @@
       "renderCubemapSurface.dsl"
     ],
     "render.renderLandscape3d": [
-      "funcHiddenFloat.dsl",
-      "heightmap3d_landscape.dsl"
+      "authority-landscape.dsl"
     ],
     "render.renderLit3d": [
-      "renderLit3d.dsl"
+      "authority-renderLit3d.dsl"
     ],
     "synth.bitwise": [
       "bitwise.dsl"
     ],
     "synth.cell": [
       "cell.dsl",
+      "cellNoise.dsl",
       "channelCombine.dsl"
     ],
     "synth.cellularAutomata": [
@@ -795,9 +1137,7 @@
       "composite.dsl",
       "distortion.dsl",
       "focusBlur.dsl",
-      "funcHiddenFloat.dsl",
       "gradient.dsl",
-      "heightmap3d_landscape.dsl",
       "mashup.dsl",
       "medianGradient.dsl",
       "patternMix.dsl",
@@ -839,6 +1179,17 @@
       "adjust.dsl",
       "alphaMask.dsl",
       "applyMode.dsl",
+      "authority-attractor.dsl",
+      "authority-buddhabrot.dsl",
+      "authority-dla.dsl",
+      "authority-flock.dsl",
+      "authority-flow.dsl",
+      "authority-hydraulic.dsl",
+      "authority-lenia.dsl",
+      "authority-life.dsl",
+      "authority-physarum.dsl",
+      "authority-physical.dsl",
+      "authority-pointsEmit.dsl",
       "blendMode.dsl",
       "bloom.dsl",
       "blur.dsl",
@@ -855,6 +1206,7 @@
       "chromeLiquid.dsl",
       "classicKaleido.dsl",
       "clouds.dsl",
+      "cnd_noise.dsl",
       "coalesce.dsl",
       "colorLab.dsl",
       "colorReplace.dsl",
@@ -862,6 +1214,7 @@
       "convolutionFeedback.dsl",
       "convolutionFeedbackNoFeedback.dsl",
       "corrupt.dsl",
+      "coverage-heightGrid.dsl",
       "craquelure.dsl",
       "craquelureBig.dsl",
       "crt.dsl",
@@ -893,7 +1246,6 @@
       "flipMirror.dsl",
       "focusBlur.dsl",
       "funcBoolean.dsl",
-      "funcHiddenFloat.dsl",
       "funcNumeric.dsl",
       "funcStateValues.dsl",
       "fxaa.dsl",
@@ -922,7 +1274,6 @@
       "hatchReferenceConte.dsl",
       "hatchReferenceCrosshatch.dsl",
       "hatchReferencePen.dsl",
-      "heightmap3d_landscape.dsl",
       "highPass.dsl",
       "highPassMono.dsl",
       "historicPalette.dsl",
@@ -958,8 +1309,6 @@
       "median.dsl",
       "medianRadius1.dsl",
       "medianRadius2.dsl",
-      "meshRenderCustom.dsl",
-      "meshRenderEmpty.dsl",
       "morphology.dsl",
       "morphologyDilateRound.dsl",
       "morphologyErodeSquare.dsl",
@@ -1008,14 +1357,6 @@
       "plasticWrapDirected.dsl",
       "plasticWrapDirectedReference.dsl",
       "plasticWrapGloss.dsl",
-      "pointsAttractor.dsl",
-      "pointsBuddhabrot.dsl",
-      "pointsDla.dsl",
-      "pointsFlock.dsl",
-      "pointsHydraulic.dsl",
-      "pointsLenia.dsl",
-      "pointsLife.dsl",
-      "pointsPhysical.dsl",
       "polar.dsl",
       "pondRipples.dsl",
       "pondRipplesAround.dsl",
@@ -1076,7 +1417,6 @@
       "spinBlurDefault.dsl",
       "spinBlurOffCenter.dsl",
       "spiral.dsl",
-      "splat.dsl",
       "split.dsl",
       "spookyTicker.dsl",
       "stamp.dsl",
@@ -1161,11 +1501,6 @@
       "pattern.dsl"
     ],
     "synth.perlin": [
-      "agentsPoints.dsl",
-      "agentsPointsState256.dsl",
-      "heightGrid_billboard.dsl",
-      "heightGrid_billboard_alpha.dsl",
-      "heightGrid_pointsRender_perspective.dsl",
       "mashup.dsl",
       "perlin.dsl",
       "statefulInstancesMiddle.dsl",
@@ -1196,21 +1531,15 @@
       "scope.dsl"
     ],
     "synth.shape": [
+      "cnd_shapes.dsl",
       "shape.dsl"
     ],
     "synth.solid": [
+      "authority-billboard.dsl",
       "fibers.dsl",
-      "funcNodeScoped.dsl",
       "grade.dsl",
-      "heightGrid_billboard.dsl",
-      "heightGrid_billboard_alpha.dsl",
-      "heightGrid_pointsRender_perspective.dsl",
       "mashup.dsl",
-      "physarum.dsl",
-      "physarumNoSense.dsl",
-      "pointsRenderOnly.dsl",
-      "scratches.dsl",
-      "solid.dsl"
+      "scratches.dsl"
     ],
     "synth.spectrum": [
       "spectrum.dsl"
@@ -1219,6 +1548,7 @@
       "subdivide.dsl"
     ],
     "synth.testPattern": [
+      "coverage-heightGrid.dsl",
       "grade.dsl",
       "testPattern.dsl"
     ],
@@ -1235,16 +1565,15 @@
       "synth3dFractal3d.dsl"
     ],
     "synth3d.heightmap3d": [
-      "funcHiddenFloat.dsl",
-      "heightmap3d_landscape.dsl"
+      "authority-landscape.dsl"
     ],
     "synth3d.noise3d": [
+      "authority-renderLit3d.dsl",
       "filter3dFlow3d.dsl",
       "filter3dPalette3d.dsl",
       "funcVolumeSize.dsl",
       "renderCubemap3d.dsl",
       "renderCubemapSurface.dsl",
-      "renderLit3d.dsl",
       "synth3dNoise3d.dsl"
     ],
     "synth3d.reactionDiffusion3d": [
