@@ -45,6 +45,7 @@
 #include <atomic>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -103,83 +104,133 @@ void testNonFiniteBindings() {
         return validateSrc(QStringLiteral("search synth, filter, classicNoisedeck\n")
                            + body + QStringLiteral(".write(o0)\nrender(o0)\n"));
     };
-    const auto diagnosticMatches = [](const QJsonObject& out, const QString& message) {
+    const auto diagnosticMatches = [](const QJsonObject& out, const QString& message, const QString& identifier) {
         const QJsonArray ds = diags(out);
         return ds.size() == 1
             && ds.at(0).toObject().value(QStringLiteral("code")) == QStringLiteral("S002")
             && ds.at(0).toObject().value(QStringLiteral("message")) == message
-            && ds.at(0).toObject().value(QStringLiteral("identifier")) == QStringLiteral("[Number]");
+            && ds.at(0).toObject().value(QStringLiteral("identifier")) == identifier;
     };
 
     const auto direct = validate(QStringLiteral("noise(scaleX: 0 / 0)"));
     check(diagnosticMatches(direct, QStringLiteral(
-              "Argument out of range for 'scaleX' in noise() (got NaN, clamped to NaN)")),
+              "Argument out of range for 'scaleX' in noise() (got NaN, clamped to NaN)"),
+              QStringLiteral("[Number]")),
           "direct NaN keeps its numeric diagnostic and uses the Number identifier");
 
-    for (const QString& expression : {QStringLiteral("1 / 0"), QStringLiteral("-1 / 0"),
-                                      QStringLiteral("0 / 0")}) {
-        const QString binding = QStringLiteral("let x = %1; ").arg(expression);
+    // Reference clone() copies structurally (70f83c89), so a let-bound
+    // non-finite keeps its value and the range check then runs on it; the
+    // old JSON round trip read null and skipped the check entirely.
+    struct NonFiniteCase {
+        const char* expression;
+        const char* identifier;
+        const char* scaleXRange;
+        double scaleX;
+        const char* speedRange;
+        double speed;
+        double loopOffset;
+        const char* brightnessRange;
+        double brightness;
+        bool warnsLoopOffset;
+    };
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const NonFiniteCase cases[] = {
+        {"1 / 0",  "Infinity",  "got Infinity, clamped to 100",  100.0,
+         "got Infinity, clamped to 100",   100.0, inf,  "got Infinity, clamped to 10",  10.0, false},
+        {"-1 / 0", "-Infinity", "got -Infinity, clamped to 1",   1.0,
+         "got -Infinity, clamped to -100", -100.0, -inf, "got -Infinity, clamped to 0", 0.0, false},
+        {"0 / 0",  "[Number]",  "got NaN, clamped to NaN",       nan,
+         "got NaN, clamped to NaN",        nan,   nan,  "got NaN, clamped to NaN",      nan, true},
+    };
+    const auto valueMatches = [](const QJsonValue& value, double expected) {
+        return std::isnan(expected) ? std::isnan(value.toDouble()) : value.toDouble() == expected;
+    };
+    for (const NonFiniteCase& c : cases) {
+        const QString binding = QStringLiteral("let x = %1; ").arg(c.expression);
+        const QString id = QString::fromUtf8(c.identifier);
         const auto clamped = validate(binding + QStringLiteral("noise(scaleX: x)"));
         const QJsonObject scale = args(clamped, 0, 0).value(QStringLiteral("scaleX")).toObject();
         check(scale.value(QStringLiteral("_varRef")) == QStringLiteral("x")
-                  && scale.value(QStringLiteral("value")) == 1
                   && diagnosticMatches(clamped, QStringLiteral(
-                      "Argument out of range for 'scaleX' in noise() (got null, clamped to 1)")),
-              "a non-finite binding is null before clamping against a positive minimum");
+                      "Argument out of range for 'scaleX' in noise() (") + c.scaleXRange + QLatin1Char(')'), id)
+                  && valueMatches(scale.value(QStringLiteral("value")), c.scaleX),
+              "a non-finite binding keeps its value through the range warning");
 
-        for (const QString& parameter : {QStringLiteral("speed"), QStringLiteral("loopOffset")}) {
-            const auto unclamped = validate(binding + QStringLiteral("noise(%1: x)").arg(parameter));
-            const QJsonObject value = args(unclamped, 0, 0).value(parameter).toObject();
-            check(diags(unclamped).isEmpty()
-                      && value.value(QStringLiteral("_varRef")) == QStringLiteral("x")
-                      && value.value(QStringLiteral("value")).isNull(),
-                  "a non-finite binding preserves null when no bound clamps it");
+        const struct { const char* parameter; double value; const char* range; bool warns; } parameterCases[] = {
+            {"speed", c.speed, c.speedRange, true},
+            {"loopOffset", c.loopOffset, "got NaN, clamped to NaN", c.warnsLoopOffset},
+        };
+        for (const auto& p : parameterCases) {
+            const auto unclamped = validate(binding + QStringLiteral("noise(%1: x)").arg(p.parameter));
+            const QJsonObject value = args(unclamped, 0, 0).value(p.parameter).toObject();
+            check(value.value(QStringLiteral("_varRef")) == QStringLiteral("x")
+                      && valueMatches(value.value(QStringLiteral("value")), p.value)
+                      && (p.warns
+                              ? diagnosticMatches(unclamped, QStringLiteral(
+                                  "Argument out of range for '%1' in noise() (").arg(p.parameter)
+                                      + p.range + QLatin1Char(')'), id)
+                              : diags(unclamped).isEmpty()),
+                  "the noise(%1: x) substitution matches the measured contract");
         }
         const auto adjusted = validate(binding + QStringLiteral("noise().adjust(brightness: x)"));
-        check(diags(adjusted).isEmpty()
-                  && args(adjusted, 0, 1).value(QStringLiteral("brightness")).toObject()
-                         .value(QStringLiteral("value")).isNull(),
-              "a non-finite binding stays null under a negative minimum");
+        check(diagnosticMatches(adjusted, QStringLiteral(
+                    "Argument out of range for 'brightness' in adjust() (") + c.brightnessRange + QLatin1Char(')'), id)
+                  && valueMatches(args(adjusted, 0, 1).value(QStringLiteral("brightness")).toObject()
+                                      .value(QStringLiteral("value")), c.brightness),
+              "a non-finite binding reaches adjust()'s range check with its value");
         const auto shape = validate(binding + QStringLiteral("cellNoise(shape: x)"));
-        check(diags(shape).isEmpty()
-                  && args(shape, 0, 0).value(QStringLiteral("shape")).toObject()
-                         .value(QStringLiteral("value")).isNull(),
-              "a non-finite choice binding stays null without a range warning");
+        check((c.warnsLoopOffset ? diagnosticMatches(shape, QStringLiteral(
+                              "Argument out of range for 'shape' in cellNoise() (got NaN, clamped to NaN)"), id)
+                     : diags(shape).isEmpty())
+                  && valueMatches(args(shape, 0, 0).value(QStringLiteral("shape")).toObject()
+                                      .value(QStringLiteral("value")), c.loopOffset),
+              "the shape choice check matches the measured contract");
     }
 
     const auto alias = validate(QStringLiteral("let x = 1 / 0; let y = x; noise(speed: y)"));
     const QJsonObject aliasValue = args(alias, 0, 0).value(QStringLiteral("speed")).toObject();
-    check(diags(alias).isEmpty() && aliasValue.value(QStringLiteral("_varRef")) == QStringLiteral("y")
-              && aliasValue.value(QStringLiteral("value")).isNull(),
-          "identifier substitution preserves null and the consuming variable reference");
+    check(diags(alias).size() == 1
+              && aliasValue.value(QStringLiteral("_varRef")) == QStringLiteral("y")
+              && aliasValue.value(QStringLiteral("value")) == 100
+              && diags(alias).at(0).toObject().value(QStringLiteral("identifier")) == QStringLiteral("Infinity")
+              && diags(alias).at(0).toObject().value(QStringLiteral("message"))
+                     == QStringLiteral("Argument out of range for 'speed' in noise() (got Infinity, clamped to 100)"),
+          "identifier substitution preserves the value and the consuming variable reference");
 
     const auto negativeZero = validate(QStringLiteral("let x = -0; noise(speed: x)"));
     const double zero = args(negativeZero, 0, 0).value(QStringLiteral("speed")).toObject()
                             .value(QStringLiteral("value")).toDouble();
     check(diags(negativeZero).isEmpty() && zero == 0.0 && !std::signbit(zero),
-          "binding JSON cloning normalizes negative zero");
+          "a negative zero binding reads as +0 (QJsonValue cannot carry the sign; "
+          "the reference's own JSON export and diagnostics print the same value)");
 
     const auto oscillator = validate(QStringLiteral("noise(scaleX: osc(min: 0 / 0))"));
     check(diagnosticMatches(oscillator, QStringLiteral(
-              "osc() min must resolve to a finite number: '[Number]'")),
+              "osc() min must resolve to a finite number: '[Number]'"),
+              QStringLiteral("[Number]")),
           "direct NaN automation diagnostics use the Number identifier");
     const auto boundOscillator = validate(QStringLiteral(
         "let x = 1 / 0; noise(scaleX: osc(min: x))"));
     check(diagnosticMatches(boundOscillator, QStringLiteral(
-              "osc() min must resolve to a finite number: '[Number]'"))
+              "osc() min must resolve to a finite number: 'Infinity'"),
+              QStringLiteral("Infinity"))
               && args(boundOscillator, 0, 0).value(QStringLiteral("scaleX")).toObject()
                      .value(QStringLiteral("_ast")).toObject().value(QStringLiteral("min")).toObject()
-                     .value(QStringLiteral("value")).isNull(),
-          "bound automation retains null in its source node and pinned diagnostics");
+                     .value(QStringLiteral("value")).toDouble() == std::numeric_limits<double>::infinity(),
+          "bound automation keeps the substituted value in its source node");
     check(diagnosticMatches(validate(QStringLiteral("let x = 1 / 0; noise(scaleX: midi(channel: x))")),
-                            QStringLiteral("midi() channel must resolve to a finite number: '[Number]'")),
-          "bound MIDI diagnostics use the Number identifier");
+                            QStringLiteral("midi() channel must resolve to a finite number: 'Infinity'"),
+                            QStringLiteral("Infinity")),
+          "bound MIDI diagnostics name the substituted value");
     check(diagnosticMatches(validate(QStringLiteral("let x = 1 / 0; noise(scaleX: audio(band: low, channel: x))")),
-                            QStringLiteral("audio() channel must be a positive integer from 1 to 32 (got Number): '[Number]'")),
-          "bound audio diagnostics use the Number description and identifier");
+                            QStringLiteral("audio() channel must be a positive integer from 1 to 32 (got Infinity)"),
+                            QStringLiteral("Infinity")),
+          "bound audio diagnostics use the substituted value in message and identifier");
     check(diagnosticMatches(validate(QStringLiteral("let x = 1 / 0; solid(color: x)")),
-                            QStringLiteral("Argument out of range for 'color' in solid()")),
-          "bound color diagnostics use the Number identifier");
+                            QStringLiteral("Argument out of range for 'color' in solid()"),
+                            QStringLiteral("Infinity")),
+          "bound color diagnostics name the substituted value");
 
     const auto finite = validate(QStringLiteral("let x = 4; noise(scaleX: x)"));
     check(diags(finite).isEmpty()
@@ -920,9 +971,14 @@ int main(int argc, char** argv) {
                                              .value(QStringLiteral("value")).toDouble() == 5.0,
               "else block: chain plan, then Return with a Number value");
         const QJsonObject second = plans.at(2).toObject();
-        check(second.value(QStringLiteral("cond")) == QJsonValue(false)
+        check(second.value(QStringLiteral("cond")) == QJsonValue(true)
+                  && second.value(QStringLiteral("then")).toArray().isEmpty()
                   && second.value(QStringLiteral("else")).toArray().isEmpty(),
-              "if (0 / 0): the clone turns NaN into null, so cond is false; no else -> []");
+              "if (0 / 0): the clone keeps NaN, and toBoolean(NaN) is true, so cond is true with an empty then");
+        const QJsonArray secondElif = second.value(QStringLiteral("elif")).toArray();
+        check(secondElif.size() == 1
+                  && secondElif.at(0).toObject().value(QStringLiteral("cond")) == QJsonValue(false),
+              "elif (foo.bar) -> false (S001 already reported for the unknown enum path)");
         check(plans.at(3).toObject() == QJsonObject{{QStringLiteral("type"), QStringLiteral("Return")}},
               "bare return -> {type: Return}");
         const QJsonArray ds = diags(out);

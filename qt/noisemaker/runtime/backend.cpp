@@ -2050,15 +2050,17 @@ void Backend::bindUniforms(const CompiledProgram& program, const Pass& pass) {
         // rendering (program-state.js setValue/_validateValue: `if
         // (isNaN(value)) value = spec.default ?? 0`, then
         // _applyToPipeline writes the coerced value into the pass), so the
-        // golden renders the default, not NaN. A varRef argument (e.g.
-        // `speed: tiny`) compiles to a TRUE null in the reference graph and
-        // the demo host leaves it untouched, so it binds nothing and keeps
-        // the GL initial 0 — those must stay skipped. The two cases are
-        // distinct JSON: export-graph.mjs normalizePass serializes the
-        // non-finite number as its JS string form ("NaN", "Infinity",
-        // "-Infinity") and keeps the varRef's true null (GAP-064:
+        // golden renders the default, not NaN. A true-null uniform value
+        // binds nothing and keeps the GL initial 0 — those must stay
+        // skipped. (Up to 39bbd2a8 a let-bound non-finite varRef also read
+        // null — the old JSON round trip in the reference validator's
+        // clone(); 70f83c89 copies structurally, so the varRef keeps its
+        // value and reaches the same coercion as the direct argument.) The
+        // two cases are distinct JSON: export-graph.mjs normalizePass
+        // serializes the non-finite number as its JS string form ("NaN",
+        // "Infinity", "-Infinity") and keeps a true null (GAP-064:
         // letNonFinite noise(scaleX: 0/0) rendered default 75 on the
-        // reference while `speed: tiny` rendered the GL 0 here). Bind the
+        // reference while `speed: tiny` rendered the GL 0). Bind the
         // declared default for scalar (float/int) parameters the same way.
         // Types the demo host coerces differently (boolean -> true,
         // color/vec -> default) have no corpus evidence; they keep the

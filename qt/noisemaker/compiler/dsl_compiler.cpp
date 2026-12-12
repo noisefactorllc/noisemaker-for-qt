@@ -173,10 +173,12 @@ QString deriveProgName(const ExpandedPass& pass) {
 // export-graph.mjs) and QJsonDocument collapse one to null, which erases a
 // distinction the rendered pipeline needs. The reference demo host coerces
 // a NaN numeric argument to its declared default before rendering
-// (program-state.js setValue/_validateValue), while a varRef argument
-// compiles to a TRUE null and binds nothing (GL initial 0). normalizePass
+// (program-state.js setValue/_validateValue), while a true-null argument
+// (the reference's own JSON export of a let-bound non-finite up to 39bbd2a8;
+// 70f83c89 keeps the value through the structural clone, so the varRef
+// reaches the same coercion) binds nothing (GL initial 0). normalizePass
 // therefore serializes a non-finite numeric uniform as its JS string form
-// ("NaN", "Infinity", "-Infinity") and keeps the varRef's true null
+// ("NaN", "Infinity", "-Infinity") and keeps a true null
 // (GAP-064: letNonFinite noise(scaleX: 0/0) rendered default 75 on the
 // reference while `speed: tiny` rendered the GL 0).
 QString jsNonFiniteMarker(double v) {

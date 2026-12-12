@@ -207,9 +207,11 @@ bool isTruthy(const QJsonValue& v) {
 
 QJsonValue cloneCompilerNode(const QJsonValue& node) {
     if (!node.isObject() && !node.isArray()) return node;
-    // Reference clone() performs a JSON round trip, unlike object spread.
-    const QJsonArray wrapped{stripPrivateCompilerKeys(node)};
-    return QJsonDocument::fromJson(QJsonDocument(wrapped).toJson(QJsonDocument::Compact)).array().at(0);
+    // Reference clone() copies structurally (39bbd2a8..70f83c89: it was a
+    // JSON round trip), so non-finite numbers and negative zero now keep
+    // their values; the port's recursive strip is that same structural
+    // copy plus the private-key drop.
+    return stripPrivateCompilerKeys(node);
 }
 
 // value -> [non-empty string segments], or an EMPTY list for "null" (no
@@ -999,10 +1001,11 @@ QJsonValue Validator::evalCondition(const QJsonValue& node) {
     const QString t = nodeType(expr);
     const QJsonObject o = expr.toObject();
     if (t == NodeKind::Number) {
-        // evalExpr's clone is a JSON round trip, so NaN and Infinity read
-        // back as null, and toBoolean(null) is false.
+        // evalExpr's clone is structural now, so NaN and Infinity keep
+        // their values; reference toBoolean(value) is `value !== 0`, which
+        // is true for NaN and Infinity and false for zero (either sign).
         const QJsonValue v = o.value(QStringLiteral("value"));
-        if (v.isDouble()) return std::isfinite(v.toDouble()) && v.toDouble() != 0.0;
+        if (v.isDouble()) return v.toDouble() != 0.0;
         return isTruthy(v);
     }
     if (t == NodeKind::Boolean) return isTruthy(o.value(QStringLiteral("value")));
