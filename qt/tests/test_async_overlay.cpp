@@ -691,7 +691,7 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     // own time. The completion is visible only on the
     // render after the trace finishes, so the observation window below is
     // measured from this run's render durations rather than assumed.
-    constexpr double kMinReceivedCpus = 0.005; // one clock tick over three seconds
+    constexpr double kMinReceivedCpus = 0.005; // below the smallest rate a live trace shows
     constexpr double kLiveWaitSeconds = 600.0; // the live observation limit
     // The rate and the completion cover one interval: the span from the first
     // live frame to the completion. A per-frame difference cannot measure the
@@ -706,8 +706,6 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
         std::min(10.0 * std::max(syncRetraceCpu, syncRetrace) / kMinReceivedCpus, kLiveWaitSeconds);
     const auto widestDeadline = start + std::chrono::duration<double>(widestSeconds);
     auto nextFrame = start;
-    auto windowStart = start; // the first live frame that observed the trace
-    bool windowOpen = false;
     std::vector<double> pacedMs;
     while (switchMs < 0.0 && background.overlayTracesPending() &&
            std::chrono::steady_clock::now() < widestDeadline) {
@@ -718,16 +716,13 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
             switchMs = sample;
             break;
         }
-        if (!windowOpen) {
-            windowStart = std::chrono::steady_clock::now();
-            windowOpen = true;
-        }
         pacedMs.push_back(sample);
     }
-    const double receivedSeconds = secondsSince(windowStart);
+    const double receivedSeconds = secondsSince(start);
     // startJob clears the figure when this trace starts, so the published value
-    // is this trace's CPU. No subtraction is safe: the clear can land after the
-    // window opens, and a difference would then clamp to zero.
+    // is this trace's CPU since its own start, and the span below starts there
+    // too. No subtraction is safe: the clear can land later and a difference
+    // would clamp to zero.
     const double receivedCpuSeconds = std::max(0.0, background.overlayTraceCpuSeconds());
     const double receivedCpus = receivedCpuSeconds / std::max(receivedSeconds, 1e-9);
     // The floor detects a trace that is still pending and receives almost no
