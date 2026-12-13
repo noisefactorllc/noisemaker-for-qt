@@ -329,6 +329,30 @@ int main() {
         audio.insert("channel",33);
         check(backend.resolveUniformValue(audio,0).toDouble() == 0.0, "unsupported audio channels never fall back to aggregate");
     }
+    {
+        // Reference validator.js (50d8877f): an int parameter whose value is a
+        // `seed` Ident or a Func body reads `state.seed ?? callSeed`. The port
+        // resolves that default from the graph's integerCallSeed when the frame
+        // state carries no seed.
+        const QJsonObject spec{
+            {QStringLiteral("type"), QStringLiteral("int")},
+            {QStringLiteral("min"), -100.0},
+            {QStringLiteral("max"), 100.0},
+            {QStringLiteral("integerCallSeed"), 7.0},
+        };
+        const QJsonObject seedIdent{
+            {QStringLiteral("_ast"),
+             QJsonObject{{QStringLiteral("type"), QStringLiteral("Ident")},
+                         {QStringLiteral("name"), QStringLiteral("seed")}}}};
+        check(backend.resolveUniformValue(seedIdent, 0.5, spec).toDouble() == 7.0,
+              "an int seed binding takes the call seed when the frame has none");
+        const QJsonObject seedFunc{
+            {QStringLiteral("_ast"),
+             QJsonObject{{QStringLiteral("type"), QStringLiteral("Func")},
+                         {QStringLiteral("src"), QStringLiteral("seed + 1")}}}};
+        check(backend.resolveUniformValue(seedFunc, 0.5, spec).toDouble() == 8.0,
+              "an int function body reads the call-seeded seed");
+    }
 
     if (g_failures == 0) {
         std::printf("ALL PASS (test_automation)\n");

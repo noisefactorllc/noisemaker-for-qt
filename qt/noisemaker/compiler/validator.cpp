@@ -207,7 +207,10 @@ bool isTruthy(const QJsonValue& v) {
 
 QJsonValue cloneCompilerNode(const QJsonValue& node) {
     if (!node.isObject() && !node.isArray()) return node;
-    // Reference clone() performs a JSON round trip, unlike object spread.
+    // Reference clone() performs a JSON round trip, unlike object spread, and
+    // restores a negative zero's sign. Qt stores an integral double as an
+    // integer in QJsonValue, so the copy holds +0; the reference's serialized
+    // plan prints that zero as 0.
     const QJsonArray wrapped{stripPrivateCompilerKeys(node)};
     return QJsonDocument::fromJson(QJsonDocument(wrapped).toJson(QJsonDocument::Compact)).array().at(0);
 }

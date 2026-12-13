@@ -158,7 +158,14 @@ void testNonFiniteBindings() {
     const double zero = args(negativeZero, 0, 0).value(QStringLiteral("speed")).toObject()
                             .value(QStringLiteral("value")).toDouble();
     check(diags(negativeZero).isEmpty() && zero == 0.0 && !std::signbit(zero),
-          "binding JSON cloning normalizes negative zero");
+          "an int binding canonicalizes a negative zero to +0 under discrete rounding");
+
+    const auto negativeZeroFloat = validate(QStringLiteral("let x = -0; noise(hueRotation: x)"));
+    const QJsonObject floatArg = args(negativeZeroFloat, 0, 0).value(QStringLiteral("hueRotation")).toObject();
+    check(diags(negativeZeroFloat).isEmpty()
+              && QJsonDocument(floatArg).toJson(QJsonDocument::Compact)
+                     == QByteArrayLiteral("{\"_varRef\":\"x\",\"value\":0}"),
+          "a float negative-zero binding emits the reference's serialized argument");
 
     const auto oscillator = validate(QStringLiteral("noise(scaleX: osc(min: 0 / 0))"));
     check(diagnosticMatches(oscillator, QStringLiteral(
