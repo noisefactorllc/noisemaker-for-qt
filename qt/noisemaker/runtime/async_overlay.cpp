@@ -380,6 +380,11 @@ struct AsyncOverlays::FrameGate {
     std::atomic<std::uint64_t> serial{0};
     std::atomic<std::int64_t> credit{0};
     std::atomic<int> activeJobs{0};
+    // CPU nanoseconds the running trace's worker has consumed, published at
+    // its checkpoints and once as it ends, and cleared when a new trace starts
+    // so a reader never measures across two traces. The gate outlives every
+    // job, so a reader needs no lock on the node table (GAP-065).
+    std::atomic<std::int64_t> traceCpu{0};
     std::chrono::steady_clock::time_point started;
     const double cores = std::max(1u, std::thread::hardware_concurrency());
     const std::int64_t cpuQuantum = traceCpuQuantumNanoseconds();
@@ -435,6 +440,11 @@ struct AsyncOverlays::Job {
     bool cancelledOrWait(FrameGate& gate) {
         const auto now = std::chrono::steady_clock::now();
         const auto cpu = traceCpuNanoseconds();
+        // A cancelled job is winding down and must not speak for the trace that
+        // replaced it (GAP-065).
+        if (cpu >= 0 && !cancelled.load(std::memory_order_acquire)) {
+            gate.traceCpu.store(cpu, std::memory_order_release);
+        }
         const bool rendering = gate.rendering.load();
         const auto serial = gate.serial.load();
         if (measured && (lastRendering || rendering || serial != lastSerial)) {
@@ -540,6 +550,9 @@ void AsyncOverlays::startJob(Job& job) {
     // The Job outlives this thread's last access to it: it joins the thread
     // before it is destroyed, or releases it after done.
     Job* const target = &job;
+    // A new trace owns the published CPU figure: clear the last trace's value
+    // so a reader never measures across two traces (GAP-065).
+    if (m_frameGate) m_frameGate->traceCpu.store(0, std::memory_order_release);
     // Deep copies, so no implicitly shared data crosses to the worker thread.
     QString effectKey = QString::fromUtf8(job.effectKey.toUtf8());
     QJsonObject params = detachedCopy(QJsonValue(job.params)).toObject();
@@ -569,6 +582,13 @@ void AsyncOverlays::startJob(Job& job) {
         params = QJsonObject();
         target->pixels = std::move(pixels);
         target->completed = completed;
+        // The worker's last word on its own CPU: checkpoints stop once the
+        // trace ends, so a reader that samples after completion would see the
+        // value from the last checkpoint and under-read the received rate.
+        const std::int64_t finalCpu = traceCpuNanoseconds();
+        if (finalCpu >= 0 && gate && !target->cancelled.load(std::memory_order_acquire)) {
+            gate->traceCpu.store(finalCpu, std::memory_order_release);
+        }
         target->done.store(true, std::memory_order_release); // the last access to *target
     });
 }
@@ -706,6 +726,12 @@ void AsyncOverlays::wait() {
         if (entry.second.job) entry.second.job->join();
     }
     if (rendering) beginRender();
+}
+
+double AsyncOverlays::traceCpuSeconds() const {
+    if (!m_frameGate) return 0.0;
+    const std::int64_t consumed = m_frameGate->traceCpu.load(std::memory_order_acquire);
+    return consumed > 0 ? static_cast<double>(consumed) * 1e-9 : 0.0;
 }
 
 void AsyncOverlays::clear() {

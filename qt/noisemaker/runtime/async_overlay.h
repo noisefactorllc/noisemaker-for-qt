@@ -144,6 +144,12 @@ public:
     // sync() uploads the completed ones.
     void wait();
 
+    // CPU seconds the running background trace's worker thread has consumed so
+    // far, and 0 when no trace runs or the platform has no thread clock. A
+    // reader measures the CPU a live trace receives with it. The rate a trace
+    // receives is not the CPU the frames leave idle.
+    double traceCpuSeconds() const;
+
     // Cancels every background trace, joins it, and forgets every node
     // (after the Backend released its GL objects).
     void clear();

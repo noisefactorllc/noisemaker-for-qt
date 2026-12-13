@@ -145,6 +145,10 @@ public:
     // next render() shows the completed overlays. For hosts that need a
     // settled frame (a still export) and for tests.
     void waitForOverlayTraces();
+    // Background mode: the CPU seconds a running trace's worker thread has
+    // consumed so far, and 0 when no trace runs or the platform has no thread
+    // clock (async_overlay.h, traceCpuSeconds()).
+    double overlayTraceCpuSeconds() const;
 
     // Host-owned external-input snapshots consumed by midi()/audio()
     // automation descriptors. The JSON shape mirrors the reference runtime:

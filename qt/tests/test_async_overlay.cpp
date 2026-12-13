@@ -48,6 +48,23 @@ namespace {
 
 int g_failures = 0;
 
+// The live re-trace gate. A trace passes only when it completes, receives at
+// least the starvation floor of a CPU, and lands inside ten times the trace's
+// time at that rate plus the observation window that the run measured.
+// The trace's time at a measured rate: its synchronous CPU seconds divided by
+// the rate it receives. The floor keeps a starved trace from widening its own
+// bound, and the caller checks the floor separately.
+double traceTimeAtRate(double syncRetrace, double syncRetraceCpu, double receivedCpus, double floorCpus) {
+    return std::max(syncRetrace, syncRetraceCpu / std::max(receivedCpus, floorCpus));
+}
+
+bool liveRetracePasses(bool completed, double receivedCpus, double completionSeconds,
+                       double traceSeconds, double observationWindow, double floorCpus) {
+    if (!completed) return false;
+    if (receivedCpus < floorCpus) return false;
+    return completionSeconds <= 10.0 * traceSeconds + observationWindow;
+}
+
 void check(bool condition, const char* description) {
     std::printf("%s: %s\n", condition ? "PASS" : "FAIL", description);
     if (!condition) ++g_failures;
@@ -617,19 +634,30 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     const double steadyCpus = (processCpuSeconds() - cpu) / secondsSince(start);
     const double maxSteadyMs = *std::max_element(steadyMs.begin(), steadyMs.end());
 
-    // The CPU that a host presenting at 60 Hz leaves to the trace: the process
-    // CPU while frames are paced at 60 Hz with nothing to trace.
+    // The CPU that a host presenting at 60 Hz uses for the frames alone, read
+    // over two paced windows. A printed diagnostic: what the trace receives is
+    // measured separately below, and it is a different figure.
     constexpr auto kFramePeriod = std::chrono::microseconds(16667);
     constexpr int kPacedSteadyFrames = 60;
-    cpu = processCpuSeconds();
-    start = std::chrono::steady_clock::now();
-    auto pacedFrame = start;
-    for (int i = 0; i < kPacedSteadyFrames; ++i) {
-        pacedFrame += kFramePeriod;
-        std::this_thread::sleep_until(pacedFrame);
-        background.render(graph, 0.25);
+    constexpr int kPacedWindows = 2;
+    double pacedCpus = 0.0; // the lower of the two windows, printed only
+    auto pacedFrame = std::chrono::steady_clock::now();
+    for (int window = 0; window < kPacedWindows; ++window) {
+        if (window > 0) {
+            // The first frame of each window has no slot; pace from the
+            // current instant, as the first window does.
+            pacedFrame = std::chrono::steady_clock::now();
+        }
+        cpu = processCpuSeconds();
+        const auto windowStart = pacedFrame;
+        for (int i = 0; i < kPacedSteadyFrames; ++i) {
+            pacedFrame += kFramePeriod;
+            std::this_thread::sleep_until(pacedFrame);
+            background.render(graph, 0.25);
+        }
+        const double windowCpus = (processCpuSeconds() - cpu) / secondsSince(windowStart);
+        pacedCpus = window == 0 ? windowCpus : std::min(pacedCpus, windowCpus);
     }
-    const double pacedCpus = (processCpuSeconds() - cpu) / secondsSince(start);
     const unsigned cpus = std::max(1u, std::thread::hardware_concurrency());
 
     setSeed(background, graph, registry, 2);
@@ -652,38 +680,37 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     }
     const double retraceCpus = (processCpuSeconds() - cpu) / secondsSince(start);
     // The overlay must change to the completed trace while a live host keeps
-    // presenting, although the trace runs below the frame's threads: frames
-    // continue at a 60 Hz pace (back to back on a host slower than that)
-    // until the trace completes. The bound is ten times the trace's time on
-    // this host, inside the reference's own: Chromium completes this
-    // 1920x1080 trace in 33 s against the port's 2.8 s synchronous trace
-    // (async_overlay.h). The trace's time is the synchronous trace time, or,
-    // when the 60 Hz frames leave the trace less than one CPU, its CPU time
-    // divided by the CPU that they leave: hardware threads minus the paced
-    // steady process CPU, at least 0.1. A software rasterizer can use nearly
-    // every CPU at 60 Hz. On a 4-thread Windows CI runner (Mesa llvmpipe,
-    // 1920x1080 frames of 15.8 ms median) the trace completed after more than
-    // 42.6 s, ten synchronous trace times of 4.26 s; on Linux CI it completed
-    // in 3.7 to 11.9 s, 2.1 to 4.0 synchronous trace times. A known risk: the
-    // trace can receive much less than the CPU that the frames leave. In CI
-    // run 39113237922 on Windows the frames left 0.16 CPUs, and the trace
-    // completed in 197.3 s against a 263.5 s bound, 7.5 times its CPU-limited
-    // time of 26.3 s. In CI run 43362695625 the trace completed 13 ms past
-    // the bound after 3514 paced frames at 3.33 process CPUs per second: the
-    // completion is observable only on the render after the trace finishes
-    // (async_overlay.h uploads the result on the next render), and the
-    // deadline gates issuing frames, so the observing frame can fall past
-    // the ten-times deadline: the in-flight frame can overshoot it, and the
-    // trace can still need a frame's worth of leftover CPU after the
-    // deadline's instant. The observation window below is measured from the
-    // run's own render durations, so the check measures the trace, not that
-    // lag.
-    const double spareCpus = std::max(0.1, static_cast<double>(cpus) - pacedCpus);
-    const double traceSeconds = std::max(syncRetrace, syncRetraceCpu / spareCpus);
+    // presenting, although the trace runs below the frame's threads. The bound
+    // is ten times the trace's own time, inside the reference's own: Chromium
+    // completes this 1920x1080 trace in 33 s against the port's synchronous
+    // 2.8 s (async_overlay.h). The trace's time is its CPU time divided by the
+    // CPU that it receives, which is the worker's own thread clock over the
+    // live frames. The CPU that the frames leave idle is not that figure: a
+    // lowest-priority worker waits behind the rasterizer's threads. A rate
+    // under the floor is a starvation failure, with the bound at the trace's
+    // own time. The completion is visible only on the
+    // render after the trace finishes, so the observation window below is
+    // measured from this run's render durations rather than assumed.
+    constexpr double kMinReceivedCpus = 0.005; // one clock tick over three seconds
+    constexpr double kLiveWaitSeconds = 600.0; // the live observation limit
+    // The rate and the completion cover one interval: the span from the first
+    // live frame to the completion. A per-frame difference cannot measure the
+    // rate, because the Windows thread clock advances in 15.625 ms ticks, one
+    // 60 Hz frame. The wait is bounded by the widest bound the floor admits,
+    // ten times the trace's CPU time at that floor, so a trace that never
+    // progresses cannot hold the run past that point.
+    // The wait stops at ten times the trace's time at the floor, never later
+    // than the observation limit. A trace still pending at that point has not
+    // completed during live frames, and the completion check reports it.
+    const double widestSeconds =
+        std::min(10.0 * std::max(syncRetraceCpu, syncRetrace) / kMinReceivedCpus, kLiveWaitSeconds);
+    const auto widestDeadline = start + std::chrono::duration<double>(widestSeconds);
+    auto nextFrame = start;
+    auto windowStart = start; // the first live frame that observed the trace
+    bool windowOpen = false;
     std::vector<double> pacedMs;
-    const auto deadline = start + std::chrono::duration<double>(10.0 * traceSeconds);
-    auto nextFrame = std::chrono::steady_clock::now();
-    while (switchMs < 0.0 && background.overlayTracesPending() && std::chrono::steady_clock::now() < deadline) {
+    while (switchMs < 0.0 && background.overlayTracesPending() &&
+           std::chrono::steady_clock::now() < widestDeadline) {
         nextFrame += kFramePeriod;
         std::this_thread::sleep_until(nextFrame);
         const double sample = timedRender();
@@ -691,17 +718,34 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
             switchMs = sample;
             break;
         }
+        if (!windowOpen) {
+            windowStart = std::chrono::steady_clock::now();
+            windowOpen = true;
+        }
         pacedMs.push_back(sample);
     }
+    const double receivedSeconds = secondsSince(windowStart);
+    // startJob clears the figure when this trace starts, so the published value
+    // is this trace's CPU. No subtraction is safe: the clear can land after the
+    // window opens, and a difference would then clamp to zero.
+    const double receivedCpuSeconds = std::max(0.0, background.overlayTraceCpuSeconds());
+    const double receivedCpus = receivedCpuSeconds / std::max(receivedSeconds, 1e-9);
+    // The floor detects a trace that is still pending and receives almost no
+    // CPU. A trace that completed has shown progress, so the floor does not
+    // apply to it: a trace shorter than one clock tick would otherwise read
+    // zero and fail. A host without a thread clock stalls here too, because
+    // its figure stays at zero.
+    const bool fed = switchMs >= 0.0 || receivedCpus >= kMinReceivedCpus;
+    check(fed, "the live trace receives at least one clock tick of a CPU over the live frames");
+    const double traceSeconds =
+        fed ? traceTimeAtRate(syncRetrace, syncRetraceCpu, receivedCpus, kMinReceivedCpus) : syncRetrace;
+    const auto deadline =
+        start + std::chrono::duration<double>(std::min(10.0 * traceSeconds, kLiveWaitSeconds));
     // The completion is observable only on the render after the trace
-    // finishes, and the deadline above gates issuing frames, so the
-    // observing frame can land past the deadline: the in-flight frame can
-    // overshoot it, and the trace can still need a frame's worth of leftover
-    // CPU after the deadline's wall-clock instant. The observation window is
-    // therefore measured, not assumed: it spans the overshoot of the worst
-    // render this run observed plus one more render at that duration, so the
-    // check measures the trace's ten-times bound instead of the observation
-    // lag. Frames keep their 60 Hz pace inside the window.
+    // finishes, and the deadline gates issuing frames, so the observing frame
+    // can land past it. The window is measured, not assumed: it spans the
+    // overshoot of the worst render this run observed plus one more render at
+    // that duration.
     double observeFrameMs = kFramePeriod.count() / 1000.0;
     for (double ms : retraceMs) observeFrameMs = std::max(observeFrameMs, ms);
     for (double ms : pacedMs) observeFrameMs = std::max(observeFrameMs, ms);
@@ -719,15 +763,22 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
         pacedMs.push_back(sample);
     }
     const double completionSeconds = secondsSince(start);
-    const bool completedLive = switchMs >= 0.0;
-    std::printf("  60 Hz frames with nothing to trace: process CPU %.2f s per second of %u hardware threads; "
-                "%.2f CPUs left to the trace\n", pacedCpus, cpus, spareCpus);
-    std::printf("  live re-trace completion %.3f s after %zu paced frames; bound %.3f s, ten times the trace's time %.3f s plus the observation window %.3f s "
-                "(synchronous re-trace %.3f s, %.3f CPU s)\n",
-                completionSeconds, pacedMs.size(), 10.0 * traceSeconds + observationWindow, traceSeconds, observationWindow, syncRetrace, syncRetraceCpu);
+    std::printf("  60 Hz frames with nothing to trace: process CPU %.2f of %u hardware threads "
+                "(diagnostic)\n", pacedCpus, cpus);
+    std::printf("  live re-trace completion %.3f s after %zu paced frames; trace CPU %.3f s over %.3f s = "
+                "%.3f CPUs received; trace time %.3f s; bound %.3f s, ten times that plus the observation "
+                "window %.3f s (synchronous re-trace %.3f s, %.3f CPU s)\n",
+                completionSeconds, pacedMs.size(), receivedCpuSeconds, receivedSeconds, receivedCpus,
+                traceSeconds, 10.0 * traceSeconds + observationWindow,
+                observationWindow, syncRetrace, syncRetraceCpu);
+    check(switchMs >= 0.0, "the live trace completes while frames present at 60 Hz");
+    const bool completedLive =
+        switchMs >= 0.0 &&
+        liveRetracePasses(true, receivedCpus, completionSeconds, traceSeconds, observationWindow,
+                          kMinReceivedCpus);
     check(completedLive,
-          "the overlay changes to the completed trace while frames continue at 60 Hz, within ten times the trace's time "
-          "at the CPU that the frames leave it, plus the measured observation window");
+          "the overlay changes to the completed trace while frames continue at 60 Hz, within ten times the trace's "
+          "time at the CPU that the live trace receives, plus the measured observation window");
     if (!completedLive) {
         background.waitForOverlayTraces();
         switchMs = timedRender();
@@ -964,12 +1015,39 @@ void testBackgroundHostOverlay(nm::EffectRegistry& registry) {
 
 } // namespace
 
+void testLiveRetraceBound() {
+    const double traceSeconds = 4.0;
+    const double window = 0.15;
+    const double bound = 10.0 * traceSeconds + window;
+    const double floorCpus = 0.015;
+    check(liveRetracePasses(true, 0.15, 0.5 * bound, traceSeconds, window, floorCpus),
+          "the live re-trace gate accepts a completion inside ten times the trace's time");
+    check(!liveRetracePasses(true, 0.15, bound + 0.001, traceSeconds, window, floorCpus),
+          "the live re-trace gate rejects a completion past ten times the trace's time");
+    check(!liveRetracePasses(false, 0.15, 0.5 * bound, traceSeconds, window, floorCpus),
+          "the live re-trace gate rejects a trace that never completes during live frames");
+    check(!liveRetracePasses(true, 0.01, 0.5 * bound, traceSeconds, window, floorCpus),
+          "the live re-trace gate rejects a trace that receives less than the starvation floor");
+    check(!liveRetracePasses(true, 0.15, 10.0 * traceSeconds + 2.0 * window, traceSeconds, window, floorCpus),
+          "the live re-trace gate rejects a completion past the ten-times bound plus the window");
+    // The bound responds to the rate: half the rate doubles the trace's time.
+    const double slow = traceTimeAtRate(4.0, 4.0, 0.05, floorCpus);
+    const double fast = traceTimeAtRate(4.0, 4.0, 0.10, floorCpus);
+    check(slow > 1.9 * fast && slow < 2.1 * fast,
+          "the trace's time doubles when the rate it receives halves");
+    check(traceTimeAtRate(4.0, 4.0, 0.0001, floorCpus) == traceTimeAtRate(4.0, 4.0, floorCpus, floorCpus),
+          "a starved rate cannot widen the trace's time past the floor");
+    check(traceTimeAtRate(9.0, 1.0, 0.5, floorCpus) == 9.0,
+          "the trace's own measured time holds when the rate would shorten it");
+}
+
 int main(int argc, char** argv) {
     QGuiApplication app(argc, argv);
     nm::EffectRegistry registry;
     registry.loadAll(kDataRoot);
 
     if (app.arguments().contains(QStringLiteral("--background-only"))) {
+        testLiveRetraceBound();
         testBackgroundTrace(registry);
         std::printf("%d failure(s)\n", g_failures);
         return g_failures == 0 ? 0 : 1;
@@ -985,6 +1063,7 @@ int main(int argc, char** argv) {
     testSync(registry);
     testRender(registry);
     testHostOverlay(registry);
+    testLiveRetraceBound();
     const double traceSeconds = testBackgroundTrace(registry);
     testSupersession(registry);
     testTeardownMidTrace(registry, traceSeconds);

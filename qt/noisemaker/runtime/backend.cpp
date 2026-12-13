@@ -847,6 +847,10 @@ void Backend::waitForOverlayTraces() {
     if (m_asyncOverlays) m_asyncOverlays->wait();
 }
 
+double Backend::overlayTraceCpuSeconds() const {
+    return m_asyncOverlays ? m_asyncOverlays->traceCpuSeconds() : 0.0;
+}
+
 void Backend::uploadGeneratedTexture(const QString& texId, const std::vector<std::uint8_t>& rgba8, QSize size,
                                      bool bottomUp) {
     ExternalTextureOptions options;
