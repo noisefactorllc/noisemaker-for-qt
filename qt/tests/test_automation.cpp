@@ -330,10 +330,6 @@ int main() {
         check(backend.resolveUniformValue(audio,0).toDouble() == 0.0, "unsupported audio channels never fall back to aggregate");
     }
     {
-        // Reference validator.js (50d8877f): an int parameter whose value is a
-        // `seed` Ident or a Func body reads `state.seed ?? callSeed`. The port
-        // resolves that default from the graph's integerCallSeed when the frame
-        // state carries no seed.
         const QJsonObject spec{
             {QStringLiteral("type"), QStringLiteral("int")},
             {QStringLiteral("min"), -100.0},
