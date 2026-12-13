@@ -126,17 +126,27 @@ void note(const QString& text) {
 void supplyMedia(nm::Backend& backend, nm::Graph& graph, const nm::EffectRegistry& registry,
                  const QString& path) {
     static const QRegularExpression mediaId(
-        QStringLiteral("^(?:imageTex_step_\\d+|id_[A-Za-z][A-Za-z0-9_]*@[A-Za-z0-9_./]+_imageTex)$"));
+        QStringLiteral("^(?:imageTex_step_(\\d+)|id_(?:[A-Za-z][A-Za-z0-9_]*/)*[A-Za-z][A-Za-z0-9_]*@[A-Za-z0-9_./]+_imageTex)$"));
     QImage image;
     QStringList seen;
     for (const nm::Pass& pass : graph.passes) {
         for (auto it = pass.inputs.begin(); it != pass.inputs.end(); ++it) {
             const QString texId = it.value().toString();
-            if (!mediaId.match(texId).hasMatch() || seen.contains(texId)) continue;
+            const QRegularExpressionMatch match = mediaId.match(texId);
+            if (!match.hasMatch() || seen.contains(texId)) continue;
             seen.append(texId);
             if (path.isEmpty()) {
-                note(QStringLiteral("media() texture %1 has no image and renders transparent; pass --media FILE")
-                         .arg(texId));
+                if (!match.captured(1).isEmpty()) {
+                    note(QStringLiteral("media() step %1 has no image and renders transparent; pass --media FILE")
+                             .arg(match.captured(1)));
+                } else if (pass.stepIndex >= 0) {
+                    note(QStringLiteral("media() step %1 (%2) has no image and renders transparent; pass --media FILE")
+                             .arg(pass.stepIndex)
+                             .arg(texId));
+                } else {
+                    note(QStringLiteral("media() texture %1 has no image and renders transparent; pass --media FILE")
+                             .arg(texId));
+                }
                 continue;
             }
             if (image.isNull()) {
