@@ -25,9 +25,9 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '..', '..')
-// Noisemaker 2.0.0-pre.22 plus GAP-367 and its regression fix only.
+// Noisemaker 2.0.0-pre.23 plus GAP-367 and its regression fix only.
 // CI and scripts/parity-summary read the exact engine revision from this line.
-const PIN = '83edbad6141c4f76184c9a22c8711ebe2365a1a3'
+const PIN = '50d8877f11a9870994274e0213eebb9b06729733'
 
 function run(cmd, args, opts = {}) {
     const r = spawnSync(cmd, args, { stdio: 'inherit', cwd: ROOT, ...opts })

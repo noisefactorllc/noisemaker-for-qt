@@ -1,5 +1,5 @@
 {
-  "reference_commit": "83edbad6141c4f76184c9a22c8711ebe2365a1a3",
+  "reference_commit": "50d8877f11a9870994274e0213eebb9b06729733",
   "reference_manifest_sha256": "acdfa68b5b893394e5ec9e1436ab025b36bf17d11bce801eb8e2c32d9eafb30f",
   "route_sha256": "9b7783f903ff9aa75debc464380a79d72cb932539d19bf14b2d524eece9f07bc",
   "render_fixtures": [
