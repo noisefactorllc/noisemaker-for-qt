@@ -205,51 +205,11 @@ bool isTruthy(const QJsonValue& v) {
     return false;
 }
 
-// JSON in the reference writes a negative zero as 0, and the reference restores
-// the sign after the copy. Put the sign back wherever the source held one, so
-// the copy differs from the source in nothing else.
-QJsonValue withNegativeZeros(const QJsonValue& source, QJsonValue copy) {
-    if (source.isObject() && copy.isObject()) {
-        const QJsonObject sourceObject = source.toObject();
-        QJsonObject copyObject = copy.toObject();
-        for (auto it = sourceObject.constBegin(); it != sourceObject.constEnd(); ++it) {
-            if (!copyObject.contains(it.key())) continue;
-            const QJsonValue value = it.value();
-            const double number = value.toDouble();
-            if (value.isDouble() && number == 0.0 && std::signbit(number)) {
-                copyObject.insert(it.key(), -0.0);
-            } else {
-                copyObject.insert(it.key(), withNegativeZeros(value, copyObject.value(it.key())));
-            }
-        }
-        return copyObject;
-    }
-    if (source.isArray() && copy.isArray()) {
-        const QJsonArray sourceArray = source.toArray();
-        QJsonArray copyArray = copy.toArray();
-        const qsizetype count = sourceArray.size() < copyArray.size() ? sourceArray.size()
-                                                                    : copyArray.size();
-        for (qsizetype i = 0; i < count; ++i) {
-            const QJsonValue value = sourceArray.at(i);
-            const double number = value.toDouble();
-            if (value.isDouble() && number == 0.0 && std::signbit(number)) {
-                copyArray.replace(i, -0.0);
-            } else {
-                copyArray.replace(i, withNegativeZeros(value, copyArray.at(i)));
-            }
-        }
-        return copyArray;
-    }
-    return copy;
-}
-
 QJsonValue cloneCompilerNode(const QJsonValue& node) {
     if (!node.isObject() && !node.isArray()) return node;
     // Reference clone() performs a JSON round trip, unlike object spread.
     const QJsonArray wrapped{stripPrivateCompilerKeys(node)};
-    const QJsonValue copy =
-        QJsonDocument::fromJson(QJsonDocument(wrapped).toJson(QJsonDocument::Compact)).array().at(0);
-    return withNegativeZeros(node, copy);
+    return QJsonDocument::fromJson(QJsonDocument(wrapped).toJson(QJsonDocument::Compact)).array().at(0);
 }
 
 // value -> [non-empty string segments], or an EMPTY list for "null" (no
