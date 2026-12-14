@@ -482,11 +482,15 @@ async function mintOne (page, globals, opts, dsl, graph, programName, meshes, si
     programState.removeAllListeners('recompileNeeded')
     const editor = document.getElementById('dsl-editor')
     const runBtn = document.getElementById('dsl-run-btn')
+    // Always clear a stale status first: the element keeps the previous
+    // program's text until its own run finishes, so the error poll below
+    // otherwise fails this program for the previous program's compile
+    // error (observed: a failed mint knocked out the next mint 20 ms in).
     if (resetStatus) document.getElementById('status').textContent = ''
     editor.value = src
     editor.dispatchEvent(new Event('input', { bubbles: true }))
     runBtn.click()
-  }, { src: dsl, resetStatus: meshes !== null })
+  }, { src: dsl, resetStatus: true })
   await page.waitForFunction((args) => {
     const { src, expectedPassCount } = args
     const s = (document.getElementById('status')?.textContent || '').toLowerCase()
