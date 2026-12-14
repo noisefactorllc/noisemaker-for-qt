@@ -705,8 +705,19 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     const double widestSeconds =
         std::min(10.0 * std::max(syncRetraceCpu, syncRetrace) / kMinReceivedCpus, kLiveWaitSeconds);
     const auto widestDeadline = start + std::chrono::duration<double>(widestSeconds);
+    double probeSeconds = 0.0;
+    double probeCpuSeconds = 0.0;
     auto nextFrame = start;
     std::vector<double> pacedMs;
+    // The rate comes from a probe that closes at a fixed instant, before the
+    // completion is judged. A rate measured over the whole completion would
+    // grow with the completion it sets the bound for, and the bound could then
+    // never fail.
+    constexpr double kProbeSeconds = 2.0;
+    constexpr double kProbeMinCpuSeconds = 0.05;
+    constexpr double kProbeCapSeconds = 20.0;
+    const auto probeDeadline = start + std::chrono::duration<double>(kProbeSeconds);
+    bool probeClosed = false;
     while (switchMs < 0.0 && background.overlayTracesPending() &&
            std::chrono::steady_clock::now() < widestDeadline) {
         nextFrame += kFramePeriod;
@@ -717,13 +728,35 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
             break;
         }
         pacedMs.push_back(sample);
+        if (!probeClosed && std::chrono::steady_clock::now() >= probeDeadline) {
+            // A reading below one clock tick is not a rate: extend the probe
+            // until the trace has shown a measurable amount of CPU, or until
+            // the probe's own cap, so a slow host still gets a real figure.
+            const double cpuAtProbe = std::max(0.0, background.overlayTraceCpuSeconds());
+            if (cpuAtProbe >= kProbeMinCpuSeconds || secondsSince(start) >= kProbeCapSeconds) {
+                probeClosed = true;
+                probeSeconds = secondsSince(start);
+                probeCpuSeconds = cpuAtProbe;
+            }
+        }
     }
-    const double receivedSeconds = secondsSince(start);
+    // The probe closes at the loop's exit too, so the rate is always a
+    // measured figure and never a fallback over an unmeasured span. A trace
+    // that finishes before the probe closes is judged over its own span, which
+    // is then shorter than the probe. That span is below the probe's own length,
+    // and the bound is always at least ten times the synchronous trace, so the
+    // bound still exceeds the completion it judges.
     // startJob clears the figure when this trace starts, so the published value
     // is this trace's CPU since its own start, and the span below starts there
     // too. No subtraction is safe: the clear can land later and a difference
     // would clamp to zero.
-    const double receivedCpuSeconds = std::max(0.0, background.overlayTraceCpuSeconds());
+    if (!probeClosed) {
+        probeClosed = true;
+        probeSeconds = secondsSince(start);
+        probeCpuSeconds = std::max(0.0, background.overlayTraceCpuSeconds());
+    }
+    const double receivedSeconds = probeSeconds;
+    const double receivedCpuSeconds = probeCpuSeconds;
     const double receivedCpus = receivedCpuSeconds / std::max(receivedSeconds, 1e-9);
     // The floor detects a trace that is still pending and receives almost no
     // CPU. A trace that completed has shown progress, so the floor does not
