@@ -58,6 +58,24 @@ double traceTimeAtRate(double syncRetrace, double syncRetraceCpu, double receive
     return std::max(syncRetrace, syncRetraceCpu / std::max(receivedCpus, floorCpus));
 }
 
+// The share by which a trace that competes with the frame thread slows the
+// frames. Two competing threads on one core can at most halve the frame's own
+// CPU, so the frame time cannot grow past twice the steady figure; the cap
+// keeps a bad CPU reading from widening the bound without limit.
+constexpr double kMaxFrameShare = 2.0;
+double frameShare(double steadyCpus, double retraceCpus) {
+    if (steadyCpus <= 0.0 || retraceCpus <= steadyCpus) return 1.0;
+    return std::min(retraceCpus / steadyCpus, kMaxFrameShare);
+}
+
+// The median bound of the 1920x1080 frame check: the steady median scaled by
+// the CPU that other processes took and by the CPU the trace took from the
+// frames, plus the steady interquartile range and half of one thread's share.
+double frameMedianBound(double steadyMedian, double steadyIqr, double threads,
+                        double cpuShortfall, double cpuShare) {
+    return (steadyMedian * cpuShortfall + steadyIqr + steadyMedian / (2.0 * threads)) * cpuShare;
+}
+
 bool liveRetracePasses(bool completed, double receivedCpus, double completionSeconds,
                        double traceSeconds, double observationWindow, double floorCpus) {
     if (!completed) return false;
@@ -904,8 +922,8 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     // thread, the frames of the re-trace slow by that measured share, so the
     // bound widens by it. macOS measured 1.00 CPU per second on steady frames
     // and 1.28 during the re-trace in the same run.
-    const double cpuShare = steadyCpus > 0.0 && retraceCpus > steadyCpus ? retraceCpus / steadyCpus : 1.0;
-    const double medianBound = (steadyMedian * cpuShortfall + steadyIqr + steadyMedian / (2.0 * cpus)) * cpuShare;
+    const double cpuShare = frameShare(steadyCpus, retraceCpus);
+    const double medianBound = frameMedianBound(steadyMedian, steadyIqr, cpus, cpuShortfall, cpuShare);
     std::printf("  steady envelope %.3f ms (max %.3f + spread %.3f); steady median %.3f ms, interquartile range %.3f ms; "
                 "re-trace median %.3f ms (bound %.3f ms, %u hardware threads, CPU shortfall %.3f, the trace's "
                 "CPU share %.3f); counted max %.3f ms\n",
@@ -1084,6 +1102,22 @@ void testLiveRetraceBound() {
           "the live re-trace gate rejects a trace that receives less than the starvation floor");
     check(!liveRetracePasses(true, 0.15, 10.0 * traceSeconds + 2.0 * window, traceSeconds, window, floorCpus),
           "the live re-trace gate rejects a completion past the ten-times bound plus the window");
+    // The frame share follows the trace's measured CPU and stops at the cap.
+    check(frameShare(1.0, 1.0) == 1.0, "a trace at the steady CPU rate leaves the frame bound alone");
+    check(std::abs(frameShare(1.00, 1.28) - 1.28) < 1e-9,
+          "the frame bound widens by the share of CPU that the trace takes");
+    check(frameShare(1.00, 40.0) == kMaxFrameShare,
+          "the share of one rival thread cannot widen the frame bound past twice the steady figure");
+    check(frameShare(0.0, 3.0) == 1.0, "a host without a steady rate leaves the frame bound alone");
+    // The widened bound still rejects a stalled re-trace. macOS: steady median
+    // 15.959 ms, interquartile range 0.495 ms, 5 threads, share 1.28.
+    const double macBound = frameMedianBound(15.959, 0.495, 5.0, 1.000, 1.28);
+    check(std::abs(macBound - 23.104) < 0.005,
+          "the macOS frame bound is the steady median widened by the measured share");
+    check(!(18.0499 <= 18.501 && macBound < 18.501),
+          "the measured macOS re-trace median passes only because the share widened the bound");
+    check(!(3.0 * 15.959 <= macBound),
+          "a re-trace three times slower than the steady frames fails the widened frame bound");
     // The bound responds to the rate: half the rate doubles the trace's time.
     const double slow = traceTimeAtRate(4.0, 4.0, 0.05, floorCpus);
     const double fast = traceTimeAtRate(4.0, 4.0, 0.10, floorCpus);
