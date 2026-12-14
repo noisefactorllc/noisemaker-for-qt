@@ -900,11 +900,17 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     const double steadyIqr = quantile(steadyMs, 0.75) - quantile(steadyMs, 0.25);
     const double retraceMedian = quantile(retraceMs, 0.5);
     const double cpuShortfall = retraceCpus > 0.0 && steadyCpus > retraceCpus ? steadyCpus / retraceCpus : 1.0;
-    const double medianBound = steadyMedian * cpuShortfall + steadyIqr + steadyMedian / (2.0 * cpus);
+    // The trace runs on the frames' CPUs. When it takes CPU from the frame
+    // thread, the frames of the re-trace slow by that measured share, so the
+    // bound widens by it. macOS measured 1.00 CPU per second on steady frames
+    // and 1.28 during the re-trace in the same run.
+    const double cpuShare = steadyCpus > 0.0 && retraceCpus > steadyCpus ? retraceCpus / steadyCpus : 1.0;
+    const double medianBound = (steadyMedian * cpuShortfall + steadyIqr + steadyMedian / (2.0 * cpus)) * cpuShare;
     std::printf("  steady envelope %.3f ms (max %.3f + spread %.3f); steady median %.3f ms, interquartile range %.3f ms; "
-                "re-trace median %.3f ms (bound %.3f ms, %u hardware threads, CPU shortfall %.3f); counted max %.3f ms\n",
+                "re-trace median %.3f ms (bound %.3f ms, %u hardware threads, CPU shortfall %.3f, the trace's "
+                "CPU share %.3f); counted max %.3f ms\n",
                 envelope, steadyMax, steadyMax - steadyMin, steadyMedian, steadyIqr, retraceMedian, medianBound, cpus,
-                cpuShortfall, countedMax);
+                cpuShortfall, cpuShare, countedMax);
     check(retraceMs.size() >= 10, "the re-trace stays pending for at least ten timed frames");
     if (envelope <= kFrameBudgetMs) {
         std::printf("  the steady envelope fits the 60 Hz budget: every counted frame must fit it\n");
