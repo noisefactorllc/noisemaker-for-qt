@@ -71,6 +71,13 @@ double frameShare(double steadyCpus, double retraceCpus) {
 // The median bound of the 1920x1080 frame check: the steady median scaled by
 // the CPU that other processes took and by the CPU the trace took from the
 // frames, plus the steady interquartile range and half of one thread's share.
+// The counted ceiling of the 1920x1080 frame check: the steady ceiling plus the
+// extra time that the trace's measured CPU share adds to the slowest steady
+// frame. A frame stalled by the trace is slower by far more than that share.
+double frameCountedBound(double envelope, double steadyMax, double frameBudget, double cpuShare) {
+    return std::max(envelope, steadyMax + frameBudget) + std::max(0.0, cpuShare - 1.0) * steadyMax;
+}
+
 double frameMedianBound(double steadyMedian, double steadyIqr, double threads,
                         double cpuShortfall, double cpuShare) {
     return (steadyMedian * cpuShortfall + steadyIqr + steadyMedian / (2.0 * threads)) * cpuShare;
@@ -945,14 +952,15 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
         // frame period pulls the envelope onto the cadence itself, and a
         // throttled frame flips the comparison on the host's own cadence, not
         // on a trace stall.
-        // The frames of the re-trace run on the CPU that the trace also uses,
-        // so the same measured share that widens the median bound widens this
-        // ceiling. A frame stalled by the trace is slower by far more than the
-        // share of one CPU.
-        const double maxBound = std::max(envelope, steadyMax + kFrameBudgetMs) * cpuShare;
+        // The trace takes CPU from the frames it competes with. The share it
+        // took from the slowest steady frame is measured, and that share is
+        // the most time it can add to that frame. This is not a blanket
+        // widening: a frame stalled by the trace is slower by far more.
+        const double traceShare = std::max(0.0, cpuShare - 1.0) * steadyMax;
+        const double maxBound = frameCountedBound(envelope, steadyMax, kFrameBudgetMs, cpuShare);
         std::printf("  counted-max bound %.3f ms = max(envelope %.3f ms, slowest steady frame %.3f ms + one 60 Hz "
-                    "period %.3f ms) x the trace's CPU share %.3f\n",
-                    maxBound, envelope, steadyMax, kFrameBudgetMs, cpuShare);
+                    "period %.3f ms + the trace's %.3f share of that frame %.3f ms)\n",
+                    maxBound, envelope, steadyMax, kFrameBudgetMs, cpuShare, traceShare);
         check(countedMax <= maxBound,
               "no render() during a 1920x1080 re-trace, nor the switch to the completed overlay, "
               "is slower than the steady envelope or the display cadence plus the slowest steady frame");
@@ -1126,11 +1134,13 @@ void testLiveRetraceBound() {
     // The counted ceiling uses the same share. macOS measured envelope 86.930
     // ms, slowest steady frame 53.165 ms and share 1.078 in one run whose
     // slowest counted frame was 89.137 ms.
-    const double macCountedBound = std::max(86.930, 53.165 + 16.667) * 1.078;
-    check(std::abs(macCountedBound - 93.711) < 0.01 && 89.137 <= macCountedBound,
+    const double macCountedBound = frameCountedBound(86.930, 53.165, 16.667, 1.078);
+    check(std::abs(macCountedBound - 91.077) < 0.01 && 89.137 <= macCountedBound,
           "the measured macOS slowest re-trace frame sits inside the counted ceiling");
     check(!(3.0 * 86.930 <= macCountedBound),
           "a frame three times slower than the steady envelope fails the counted ceiling");
+    check(frameCountedBound(86.930, 53.165, 16.667, 1.0) == 86.930,
+          "a trace at the steady CPU rate leaves the counted ceiling at the steady envelope");
     // The bound responds to the rate: half the rate doubles the trace's time.
     const double slow = traceTimeAtRate(4.0, 4.0, 0.05, floorCpus);
     const double fast = traceTimeAtRate(4.0, 4.0, 0.10, floorCpus);
