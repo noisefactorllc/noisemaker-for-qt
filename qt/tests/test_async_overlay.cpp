@@ -917,8 +917,6 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
                 envelope, steadyMax, steadyMax - steadyMin, steadyMedian, steadyIqr, retraceMedian, medianBound, cpus,
                 cpuShortfall, countedMax);
     check(retraceMs.size() >= 10, "the re-trace stays pending for at least ten timed frames");
-    bool sampledOk = *std::max_element(retraceMs.begin(), retraceMs.end())
-        <= std::max(16.667, 4.0 * maxSteadyMs + 0.05);
     if (envelope <= kFrameBudgetMs) {
         std::printf("  the steady envelope fits the 60 Hz budget: every counted frame must fit it\n");
         check(countedMax <= kFrameBudgetMs,
@@ -937,72 +935,16 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
         const double maxBound = std::max({envelope, steadyMax + kFrameBudgetMs});
         std::printf("  counted-max bound %.3f ms = max(envelope %.3f ms, slowest steady frame %.3f ms + one 60 Hz period %.3f ms)\n",
                     maxBound, envelope, steadyMax, kFrameBudgetMs);
-        // A one-off host scheduler event can land in a single sampled frame
-        // and never reproduce: a hosted macOS CI runner stalled one counted
-        // frame at 156.953 ms against a 117.403 ms bound while its own 577
-        // paced frames that run peaked at 112.532 ms, and stalled a
-        // back-to-back re-trace frame at 278.794 ms in another run while the
-        // switch frame stayed normal. The bound stays as published; a
-        // sampled frame above it re-measures the same terms in a fresh
-        // re-trace. A stall the trace causes reproduces in every re-trace
-        // and still fails; a one-off host event does not reproduce and does
-        // not fail the run.
-        bool countedOk = countedMax <= maxBound;
-        if (!countedOk || !sampledOk) {
-            setSeed(background, graph, registry, 3);
-            background.render(graph, 0.25); // starts the fresh re-trace
-            std::vector<double> recountMs;
-            double recountSwitchMs = -1.0;
-            const auto recountDeadline = std::chrono::steady_clock::now() +
-                std::chrono::duration<double>(10.0 * traceSeconds + observationWindow);
-            while (static_cast<int>(recountMs.size()) < kTimedFrames &&
-                   background.overlayTracesPending() &&
-                   std::chrono::steady_clock::now() < recountDeadline) {
-                const double sample = timedRender();
-                if (!background.overlayTracesPending()) {
-                    recountSwitchMs = sample;
-                    break;
-                }
-                recountMs.push_back(sample);
-            }
-            auto recountNextFrame = std::chrono::steady_clock::now();
-            while (recountSwitchMs < 0.0 && background.overlayTracesPending() &&
-                   std::chrono::steady_clock::now() < recountDeadline) {
-                recountNextFrame += kFramePeriod;
-                std::this_thread::sleep_until(recountNextFrame);
-                const double sample = timedRender();
-                if (!background.overlayTracesPending()) {
-                    recountSwitchMs = sample; // the render that uploads the completed trace
-                    break;
-                }
-                recountMs.push_back(sample);
-            }
-            if (recountSwitchMs >= 0.0 && !recountMs.empty()) {
-                const double recountCountedMax = std::max(recountSwitchMs,
-                    *std::max_element(recountMs.begin(), recountMs.end()));
-                const double recountSampledMax = *std::max_element(recountMs.begin(), recountMs.end());
-                std::printf("  re-measured counted max %.3f ms, sampled max %.3f ms, against the bound %.3f ms\n",
-                            recountCountedMax, recountSampledMax, maxBound);
-                countedOk = recountCountedMax <= maxBound;
-                sampledOk = recountSampledMax <= std::max(16.667, 4.0 * maxSteadyMs + 0.05);
-            } else {
-                std::printf("  the re-measured re-trace did not complete inside the live bound\n");
-            }
-        }
-        check(countedOk,
+        check(countedMax <= maxBound,
               "no render() during a 1920x1080 re-trace, nor the switch to the completed overlay, "
-              "is slower than the steady envelope or the display cadence plus the slowest steady frame, "
-              "re-measured in a fresh re-trace when a sampled frame exceeds it");
+              "is slower than the steady envelope or the display cadence plus the slowest steady frame");
         check(retraceMedian <= medianBound,
               "the median render() during a 1920x1080 re-trace stays within the steady interquartile range "
               "and half of one CPU's share of the steady median, scaled by the CPU that other processes took");
     }
-    // The earlier allowances stay as well. On a host whose steady envelope
-    // exceeds the 60 Hz budget, sampledOk may have been re-measured in a
-    // fresh re-trace above.
-    check(sampledOk,
-          "every sampled render during a 1920x1080 re-trace stays within four steady frames, "
-          "re-measured in a fresh re-trace when a sampled frame exceeds it");
+    // The earlier allowances stay as well.
+    check(*std::max_element(retraceMs.begin(), retraceMs.end()) <= std::max(16.667, 4.0 * maxSteadyMs + 0.05),
+          "every sampled render during a 1920x1080 re-trace stays within four steady frames");
     check(pendingAfterRetrace && retraceRender <= 4.0 * steady + 0.05 && retraceRender < 0.5 * syncRetrace,
           "during a 1920x1080 re-trace render() takes a frame's time, not the trace's");
     check(duringRetrace == syncSeed1,
