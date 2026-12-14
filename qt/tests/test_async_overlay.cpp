@@ -692,7 +692,8 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     // render after the trace finishes, so the observation window below is
     // measured from this run's render durations rather than assumed.
     constexpr double kMinReceivedCpus = 0.005; // below the smallest rate a live trace shows
-    constexpr double kLiveWaitSeconds = 600.0; // the live observation limit
+    constexpr double kLiveWaitSeconds = 600.0; // the probe loop's time limit
+
     // The rate and the completion cover one interval: the span from the first
     // live frame to the completion. A per-frame difference cannot measure the
     // rate, because the Windows thread clock advances in 15.625 ms ticks, one
@@ -767,8 +768,6 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     check(fed, "the live trace receives at least one clock tick of a CPU over the live frames");
     const double traceSeconds =
         fed ? traceTimeAtRate(syncRetrace, syncRetraceCpu, receivedCpus, kMinReceivedCpus) : syncRetrace;
-    const auto deadline =
-        start + std::chrono::duration<double>(std::min(10.0 * traceSeconds, kLiveWaitSeconds));
     // The completion is observable only on the render after the trace
     // finishes, and the deadline gates issuing frames, so the observing frame
     // can land past it. The window is measured, not assumed: it spans the
@@ -778,7 +777,16 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
     for (double ms : retraceMs) observeFrameMs = std::max(observeFrameMs, ms);
     for (double ms : pacedMs) observeFrameMs = std::max(observeFrameMs, ms);
     const double observationWindow = 2.0 * observeFrameMs / 1000.0;
-    const auto observeDeadline = deadline + std::chrono::duration<double>(observationWindow);
+    // The wait is the bound the check judges, ten times the trace's time at the
+    // rate it received plus the observation window, so a completion is never cut
+    // short of its own bound. The stall window is set below the wait, and it
+    // refuses a trace that stops adding CPU before the wait runs out.
+    const double waitSeconds = 10.0 * traceSeconds + observationWindow;
+    const double stallSeconds = std::min(10.0 * probeSeconds, 0.5 * waitSeconds);
+    const auto observeDeadline = start + std::chrono::duration<double>(waitSeconds);
+    double advancingCpuSeconds = receivedCpuSeconds;
+    auto lastAdvance = std::chrono::steady_clock::now();
+    bool stalled = false;
     while (switchMs < 0.0 && background.overlayTracesPending() &&
            std::chrono::steady_clock::now() < observeDeadline) {
         nextFrame += kFramePeriod;
@@ -789,8 +797,20 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
             break;
         }
         pacedMs.push_back(sample);
+        const double cpuNow = std::max(0.0, background.overlayTraceCpuSeconds());
+        if (cpuNow > advancingCpuSeconds) {
+            advancingCpuSeconds = cpuNow;
+            lastAdvance = std::chrono::steady_clock::now();
+        } else if (std::chrono::steady_clock::now() - lastAdvance >
+                   std::chrono::duration<double>(stallSeconds)) {
+            stalled = true;
+            break;
+        }
     }
     const double completionSeconds = secondsSince(start);
+    if (stalled)
+        std::printf("  the trace added no CPU for %.3f s of its %.3f s wait, so the wait ended early\n",
+                    stallSeconds, waitSeconds);
     std::printf("  60 Hz frames with nothing to trace: process CPU %.2f of %u hardware threads "
                 "(diagnostic)\n", pacedCpus, cpus);
     std::printf("  live re-trace completion %.3f s after %zu paced frames; trace CPU %.3f s over %.3f s = "
