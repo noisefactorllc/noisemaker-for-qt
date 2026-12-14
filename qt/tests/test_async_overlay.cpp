@@ -71,16 +71,16 @@ double frameShare(double steadyCpus, double retraceCpus) {
 // The median bound of the 1920x1080 frame check: the steady median scaled by
 // the CPU that other processes took and by the CPU the trace took from the
 // frames, plus the steady interquartile range and half of one thread's share.
+double frameMedianBound(double steadyMedian, double steadyIqr, double threads,
+                        double cpuShortfall, double cpuShare) {
+    return (steadyMedian * cpuShortfall + steadyIqr + steadyMedian / (2.0 * threads)) * cpuShare;
+}
+
 // The counted ceiling of the 1920x1080 frame check: the steady ceiling plus the
 // extra time that the trace's measured CPU share adds to the slowest steady
 // frame. A frame stalled by the trace is slower by far more than that share.
 double frameCountedBound(double envelope, double steadyMax, double frameBudget, double cpuShare) {
     return std::max(envelope, steadyMax + frameBudget) + std::max(0.0, cpuShare - 1.0) * steadyMax;
-}
-
-double frameMedianBound(double steadyMedian, double steadyIqr, double threads,
-                        double cpuShortfall, double cpuShare) {
-    return (steadyMedian * cpuShortfall + steadyIqr + steadyMedian / (2.0 * threads)) * cpuShare;
 }
 
 bool liveRetracePasses(bool completed, double receivedCpus, double completionSeconds,
