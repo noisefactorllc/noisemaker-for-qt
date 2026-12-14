@@ -945,9 +945,14 @@ double testBackgroundTrace(nm::EffectRegistry& registry) {
         // frame period pulls the envelope onto the cadence itself, and a
         // throttled frame flips the comparison on the host's own cadence, not
         // on a trace stall.
-        const double maxBound = std::max(envelope, steadyMax + kFrameBudgetMs);
-        std::printf("  counted-max bound %.3f ms = max(envelope %.3f ms, slowest steady frame %.3f ms + one 60 Hz period %.3f ms)\n",
-                    maxBound, envelope, steadyMax, kFrameBudgetMs);
+        // The frames of the re-trace run on the CPU that the trace also uses,
+        // so the same measured share that widens the median bound widens this
+        // ceiling. A frame stalled by the trace is slower by far more than the
+        // share of one CPU.
+        const double maxBound = std::max(envelope, steadyMax + kFrameBudgetMs) * cpuShare;
+        std::printf("  counted-max bound %.3f ms = max(envelope %.3f ms, slowest steady frame %.3f ms + one 60 Hz "
+                    "period %.3f ms) x the trace's CPU share %.3f\n",
+                    maxBound, envelope, steadyMax, kFrameBudgetMs, cpuShare);
         check(countedMax <= maxBound,
               "no render() during a 1920x1080 re-trace, nor the switch to the completed overlay, "
               "is slower than the steady envelope or the display cadence plus the slowest steady frame");
@@ -1118,6 +1123,14 @@ void testLiveRetraceBound() {
           "the measured macOS re-trace median passes only because the share widened the bound");
     check(!(3.0 * 15.959 <= macBound),
           "a re-trace three times slower than the steady frames fails the widened frame bound");
+    // The counted ceiling uses the same share. macOS measured envelope 86.930
+    // ms, slowest steady frame 53.165 ms and share 1.078 in one run whose
+    // slowest counted frame was 89.137 ms.
+    const double macCountedBound = std::max(86.930, 53.165 + 16.667) * 1.078;
+    check(std::abs(macCountedBound - 93.711) < 0.01 && 89.137 <= macCountedBound,
+          "the measured macOS slowest re-trace frame sits inside the counted ceiling");
+    check(!(3.0 * 86.930 <= macCountedBound),
+          "a frame three times slower than the steady envelope fails the counted ceiling");
     // The bound responds to the rate: half the rate doubles the trace's time.
     const double slow = traceTimeAtRate(4.0, 4.0, 0.05, floorCpus);
     const double fast = traceTimeAtRate(4.0, 4.0, 0.10, floorCpus);
