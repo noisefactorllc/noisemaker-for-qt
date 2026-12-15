@@ -1244,7 +1244,10 @@ class HarnessContractTests(unittest.TestCase):
         self.assertEqual(entry["externalTextures"],
                          {"textTex_step_1": str(parity / "out" / "withGraph.textTex_step_1.png")})
         # noGraph has no graph.json -- excluded, reported, not silently dropped.
-        self.assertIn("noGraph", result.stdout)
+        self.assertIn("noGraph", result.stderr)
+        # The count travels on stdout alone: sweep.sh captures the whole stdout
+        # stream into one integer comparison.
+        self.assertEqual(result.stdout.strip(), "1")
         # The stale candidate for the INCLUDED entry must be cleared so a
         # subsequent failed render can't be masked by leftover content.
         self.assertFalse((parity / "out" / "withGraph.candidate.png").exists())
@@ -1438,6 +1441,62 @@ class HarnessContractTests(unittest.TestCase):
         ledger = json.loads((parity / "ledger.json").read_text())
         self.assertEqual({row["program"] for row in ledger}, {"chrome", "stamp"})
         self.assertTrue(all(row["verdict"] == "PASS" for row in ledger))
+
+    def test_sweep_renders_the_batch_when_a_case_has_no_graph(self):
+        # A fixture whose graph export failed must not stop the whole batch:
+        # make-batch-manifest.py prints its count on stdout alone, so the
+        # sweep's integer comparison still sees a number and the cases that do
+        # have a graph render in one launch. The case without a graph is graded
+        # a failure, never a silent skip.
+        parity = self.tmp / "parity"
+        (parity / "programs").mkdir(parents=True)
+        (parity / "out").mkdir()
+        for helper in ("sweep.sh", "write-ledger.py", "make-batch-manifest.py"):
+            shutil.copy2(REPO / "parity" / helper, parity / helper)
+        for name in ("withGraph", "noGraph"):
+            (parity / "programs" / f"{name}.dsl").write_text("noise().chrome().write(o0)\n")
+            (parity / "out" / f"{name}.golden.png").touch()
+        (parity / "out" / "withGraph.graph.json").write_text("{}")
+
+        runner = parity / "run.sh"
+        runner.write_text(
+            "#!/usr/bin/env bash\n"
+            "name=$1\n"
+            "here=$(dirname \"$0\")\n"
+            "if [ ! -f \"$here/out/$name.candidate.png\" ]; then echo \"[FAIL] $name: no candidate\"; exit 1; fi\n"
+            "printf '%s\\n' \"{\\\"name\\\":\\\"$name\\\",\\\"passed\\\":true,\\\"max_abs_diff\\\":0,\\\"mean_abs_diff\\\":0,\\\"ssim\\\":1,\\\"tolerance\\\":$2,\\\"ssim_min\\\":$3}\" > \"$here/out/$name.report.json\"\n"
+            "echo \"[PASS] $name: synthetic batch candidate\"\n"
+        )
+        runner.chmod(0o755)
+        renderer = self.tmp / "fake-nm-render"
+        renderer.write_text(
+            "#!/usr/bin/env bash\n"
+            f"printf 'launch\\n' >> '{shell_path(self.tmp / 'launches')}'\n"
+            "manifest=''\n"
+            "while [ $# -gt 0 ]; do\n"
+            "  if [ \"$1\" = --batch-manifest ]; then manifest=$2; shift 2; else shift; fi\n"
+            "done\n"
+            f"cp \"$manifest\" '{shell_path(self.tmp / 'batch.json')}'\n"
+            "python3 -c 'import json,pathlib,sys; [pathlib.Path(e[\"out\"]).touch() for e in json.load(open(sys.argv[1]))]' \"$manifest\"\n"
+        )
+        renderer.chmod(0o755)
+
+        result = subprocess.run(
+            [shell_bash(), shell_path(parity / "sweep.sh")],
+            env={**os.environ, "NM_RENDER": shell_path(renderer), "SKIP_GOLDEN": "1"},
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertNotIn("integer expression expected", result.stdout + result.stderr)
+        self.assertIn("noGraph", result.stderr)
+        self.assertEqual((self.tmp / "launches").read_text().splitlines(), ["launch"])
+        rendered = [Path(entry["out"]).name for entry in json.loads((self.tmp / "batch.json").read_text())]
+        self.assertEqual(rendered, ["withGraph.candidate.png"])
+        ledger = {row["program"]: row["verdict"]
+                  for row in json.loads((parity / "ledger.json").read_text())}
+        self.assertEqual(ledger, {"withGraph": "PASS", "noGraph": "FAIL"})
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_compare_only_sweep_does_not_launch_nm_render(self):
         parity = self.tmp / "parity"

@@ -480,15 +480,24 @@ if [ "${SKIP_RENDER:-0}" != "1" ]; then
 		else
 			batch_count=$(python3 "$ROOT/parity/make-batch-manifest.py" --root "$ROOT" \
 				--output "$BATCH_MANIFEST" --names-file "$CANDIDATE_NAMES" --size "$SIZE" --time "$TIME" --frames "$FRAMES")
-			if [ "$batch_count" -gt 0 ]; then
-				render_log=$("$NM_RENDER" --batch-manifest "$BATCH_MANIFEST" 2>&1)
-				batch_rc=$?
-				printf '%s\n' "$render_log" | grep -E "RENDERED|GLINFO|ERROR|unimplemented|shader |missing|error" || true
-				if [ "$batch_rc" -ne 0 ]; then
-					echo "[sweep] nm-render --batch-manifest exited $batch_rc"
-					print_render_failure "$render_log"
-				fi
-			fi
+			# The tool's last stdout line is its entry count; keep only that line
+			# so a diagnostic can never reach the integer comparison below.
+			batch_count="${batch_count##*$'\n'}"
+			case "$batch_count" in
+				''|*[!0-9]*)
+					echo "[sweep] make-batch-manifest.py printed no entry count (got '$batch_count'); the candidate batch is not rendered"
+					batch_rc=1 ;;
+				*)
+					if [ "$batch_count" -gt 0 ]; then
+						render_log=$("$NM_RENDER" --batch-manifest "$BATCH_MANIFEST" 2>&1)
+						batch_rc=$?
+						printf '%s\n' "$render_log" | grep -E "RENDERED|GLINFO|ERROR|unimplemented|shader |missing|error" || true
+						if [ "$batch_rc" -ne 0 ]; then
+							echo "[sweep] nm-render --batch-manifest exited $batch_rc"
+							print_render_failure "$render_log"
+						fi
+					fi ;;
+			esac
 		fi
 	fi
 fi
