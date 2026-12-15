@@ -480,8 +480,6 @@ if [ "${SKIP_RENDER:-0}" != "1" ]; then
 		else
 			batch_count=$(python3 "$ROOT/parity/make-batch-manifest.py" --root "$ROOT" \
 				--output "$BATCH_MANIFEST" --names-file "$CANDIDATE_NAMES" --size "$SIZE" --time "$TIME" --frames "$FRAMES")
-			# The tool's last stdout line is its entry count; keep only that line
-			# so a diagnostic can never reach the integer comparison below.
 			batch_count="${batch_count##*$'\n'}"
 			case "$batch_count" in
 				''|*[!0-9]*)

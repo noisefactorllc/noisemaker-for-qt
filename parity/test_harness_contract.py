@@ -1035,6 +1035,82 @@ class HarnessContractTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("ghostCase", result.stdout + result.stderr)
 
+    def test_write_ledger_scope_rejects_a_scope_case_without_a_row(self):
+        parity = self.tmp / "parity"
+        (parity / "programs").mkdir(parents=True)
+        (parity / "out").mkdir()
+        shutil.copy2(REPO / "parity" / "write-ledger.py", parity / "write-ledger.py")
+        for name in ("scopedOne", "scopedTwo"):
+            (parity / "programs" / f"{name}.dsl").write_text("noise().chrome().write(o0)\n")
+        results = parity / "results.tsv"
+        results.write_text("scopedOne\tDEFER\t255\t0\touter input\n")
+
+        result = subprocess.run(
+            [
+                "python3", str(parity / "write-ledger.py"),
+                "--root", str(self.tmp),
+                "--results", str(results),
+                "--output", str(parity / "ledger.json"),
+                "--scope", "scopedOne scopedTwo",
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("scopedTwo", result.stdout + result.stderr)
+
+    def test_write_ledger_scope_rejects_a_row_outside_the_scope(self):
+        parity = self.tmp / "parity"
+        (parity / "programs").mkdir(parents=True)
+        (parity / "out").mkdir()
+        shutil.copy2(REPO / "parity" / "write-ledger.py", parity / "write-ledger.py")
+        for name in ("scopedOne", "otherCase"):
+            (parity / "programs" / f"{name}.dsl").write_text("noise().chrome().write(o0)\n")
+        results = parity / "results.tsv"
+        results.write_text("scopedOne\tDEFER\t255\t0\touter input\n"
+                           "otherCase\tDEFER\t255\t0\touter input\n")
+
+        result = subprocess.run(
+            [
+                "python3", str(parity / "write-ledger.py"),
+                "--root", str(self.tmp),
+                "--results", str(results),
+                "--output", str(parity / "ledger.json"),
+                "--scope", "scopedOne",
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("otherCase", result.stdout + result.stderr)
+
+    def test_write_ledger_scope_rejects_a_duplicate_row(self):
+        parity = self.tmp / "parity"
+        (parity / "programs").mkdir(parents=True)
+        (parity / "out").mkdir()
+        shutil.copy2(REPO / "parity" / "write-ledger.py", parity / "write-ledger.py")
+        (parity / "programs" / "scopedOne.dsl").write_text("noise().chrome().write(o0)\n")
+        results = parity / "results.tsv"
+        results.write_text("scopedOne\tDEFER\t255\t0\touter input\n"
+                           "scopedOne\tDEFER\t255\t0\touter input\n")
+
+        result = subprocess.run(
+            [
+                "python3", str(parity / "write-ledger.py"),
+                "--root", str(self.tmp),
+                "--results", str(results),
+                "--output", str(parity / "ledger.json"),
+                "--scope", "scopedOne",
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("more than one ledger row", result.stdout + result.stderr)
+
     def test_sweep_records_chaos_as_distinct_from_policy_skip(self):
         parity = self.tmp / "parity"
         (parity / "programs").mkdir(parents=True)
@@ -1245,8 +1321,6 @@ class HarnessContractTests(unittest.TestCase):
                          {"textTex_step_1": str(parity / "out" / "withGraph.textTex_step_1.png")})
         # noGraph has no graph.json -- excluded, reported, not silently dropped.
         self.assertIn("noGraph", result.stderr)
-        # The count travels on stdout alone: sweep.sh captures the whole stdout
-        # stream into one integer comparison.
         self.assertEqual(result.stdout.strip(), "1")
         # The stale candidate for the INCLUDED entry must be cleared so a
         # subsequent failed render can't be masked by leftover content.
@@ -1443,11 +1517,6 @@ class HarnessContractTests(unittest.TestCase):
         self.assertTrue(all(row["verdict"] == "PASS" for row in ledger))
 
     def test_sweep_renders_the_batch_when_a_case_has_no_graph(self):
-        # A fixture whose graph export failed must not stop the whole batch:
-        # make-batch-manifest.py prints its count on stdout alone, so the
-        # sweep's integer comparison still sees a number and the cases that do
-        # have a graph render in one launch. The case without a graph is graded
-        # a failure, never a silent skip.
         parity = self.tmp / "parity"
         (parity / "programs").mkdir(parents=True)
         (parity / "out").mkdir()

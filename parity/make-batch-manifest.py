@@ -97,9 +97,6 @@ def main():
         entries.append(entry)
 
     args.output.write_text(json.dumps(entries, indent=2) + "\n")
-    # The stdout contract is the entry count alone: sweep.sh captures the whole
-    # stdout stream into one integer comparison. Every diagnostic goes to
-    # stderr, so a skipped name cannot reach that comparison.
     if missing_graph:
         print(f"[make-batch-manifest] {len(missing_graph)} name(s) skipped (no graph.json): "
               f"{' '.join(missing_graph)}", file=sys.stderr)

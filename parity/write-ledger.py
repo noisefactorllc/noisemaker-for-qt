@@ -229,10 +229,27 @@ def main():
     programs_dir = args.root / "parity" / "programs"
     if args.scope:
         universe = set(args.scope.split())
-        if not universe <= {path.stem for path in programs_dir.glob("*.dsl")}:
+        on_disk = {path.stem for path in programs_dir.glob("*.dsl")}
+        if not universe <= on_disk:
             print("[write-ledger] UNIVERSE MISMATCH: scoped id(s) with no .dsl on disk: "
-                  f"{' '.join(sorted(universe - {path.stem for path in programs_dir.glob('*.dsl')}))}")
-            raise SystemExit(1)
+                  f"{' '.join(sorted(universe - on_disk))}")
+            exit_code = 1
+        row_counts = collections.Counter(row["program"] for row in rows)
+        covered = set(row_counts)
+        missing = sorted(universe - covered)
+        extra = sorted(covered - universe)
+        duplicates = sorted(name for name, count in row_counts.items() if count > 1)
+        if missing:
+            print(f"[write-ledger] UNIVERSE MISMATCH: {len(missing)} scoped id(s) have no ledger row: "
+                  f"{' '.join(missing)}")
+        if extra:
+            print(f"[write-ledger] UNIVERSE MISMATCH: {len(extra)} ledger row(s) lie outside the scope: "
+                  f"{' '.join(extra)}")
+        if duplicates:
+            print(f"[write-ledger] UNIVERSE MISMATCH: {len(duplicates)} program(s) have more than "
+                  f"one ledger row: {' '.join(duplicates)}")
+        if missing or extra or duplicates:
+            exit_code = 1
     elif programs_dir.is_dir():
         universe = {path.stem for path in programs_dir.glob("*.dsl")}
         row_counts = collections.Counter(row["program"] for row in rows)
