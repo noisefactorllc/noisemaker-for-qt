@@ -86,7 +86,7 @@ const entrypointChanged = selectFor(/^scripts\/test$/)
 const shadersChanged = entrypointChanged || selectFor(/^qt\/noisemaker\/shaders\//, /^parity\/corpus\//)
 const effectsChanged = selectFor(/^qt\/noisemaker\/effects\//)
 const effectsUiChanged = selectFor(/^qt\/noisemaker\/effects-ui\//)
-const parityChanged = selectFor(/^parity\//, /^tools\/fixture-coverage/)
+const parityChanged = selectFor(/^parity\//, /^tools\/fixture-coverage/, /^tools\/convert-/)
 const compilerChanged = selectFor(/^qt\/noisemaker\/compiler\//)
 const runShaders = shadersChanged || parityChanged
 const runDefinitions = entrypointChanged || effectsChanged || parityChanged
@@ -108,7 +108,7 @@ for (const gate of [
     run('node', [gate], { env })
 }
 if (runCoverage) run('node', ['tools/fixture-coverage.mjs', '--check', '--reference-commit', PIN], { env })
-if (runUnits) run('python3', ['-m', 'unittest', '-v', 'parity.test_artistic_matrix', 'parity.test_harness_contract'])
+if (runUnits) run('python3', ['-m', 'unittest', '-v', 'parity.test_artistic_matrix', 'parity.test_harness_contract', 'parity.test_converter_cli'])
 if (runContract) run('python3', ['-m', 'unittest', '-v', 'parity.test_workflow_contract'])
 console.log('scripts/test: selected parity checks passed')
 }

@@ -28,18 +28,6 @@ import { join, dirname, resolve, basename } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-// Reference engine path comes from NM_REFERENCE_ROOT (a checkout of the Noisemaker
-// reference repo); this repo does not assume a sibling checkout.
-if (!process.env.NM_REFERENCE_ROOT) {
-  throw new Error('NM_REFERENCE_ROOT is not set. Point it at a checkout of the Noisemaker\n'
-    + 'reference repo (the JS/WebGL2 engine), e.g. NM_REFERENCE_ROOT=/path/to/noisemaker.\n'
-    + 'This repo does NOT assume a sibling checkout.')
-}
-const REFERENCE_ROOT = resolve(process.env.NM_REFERENCE_ROOT)
-const EFFECTS_DIR = join(REFERENCE_ROOT, 'shaders', 'effects')
-const OUT_DIR = process.env.NM_OUT_DIR
-  ? resolve(process.env.NM_OUT_DIR)
-  : resolve(__dirname, '..', 'qt', 'noisemaker', 'effects')
 
 // Namespaces, mirrored from shaders/scripts/generate-shader-manifest.mjs.
 const NAMESPACES = [
@@ -47,18 +35,29 @@ const NAMESPACES = [
   'mixer', 'points', 'render', 'synth', 'synth3d'
 ]
 
-// Bootstrap metadata — the `starter` flag is computed by the reference manifest
-// generator (shaders/scripts/generate-shader-manifest.mjs isStarterEffect) and is
-// the SINGLE SOURCE OF TRUTH (reference/02 §1.3 STARTER_OPS <- registerStarterOps).
-// We DO NOT re-derive it; we project it straight from shaders/effects/manifest.json,
-// keyed "<namespace>/<dirname>". The C++ loader keys on the explicit `starter` field.
-const MANIFEST_PATH = join(EFFECTS_DIR, 'manifest.json')
-let MANIFEST
-try {
-  MANIFEST = JSON.parse(readFileSync(MANIFEST_PATH, 'utf8'))
-} catch (err) {
-  process.stderr.write(`[convert] FATAL: cannot read manifest ${MANIFEST_PATH} — ${err?.message || err}\n`)
-  process.exit(1)
+let REFERENCE_ROOT = ''
+let EFFECTS_DIR = ''
+let OUT_DIR = ''
+let MANIFEST = {}
+
+function parseCliArgs (argv) {
+  let dryRun = false
+  const positional = []
+  for (const arg of argv) {
+    if (arg === '--dry-run') {
+      dryRun = true
+    } else if (arg.startsWith('-')) {
+      process.stderr.write(`[convert] unknown option: ${arg}\n`)
+      process.exit(2)
+    } else {
+      positional.push(arg)
+    }
+  }
+  if (positional.length > 1) {
+    process.stderr.write(`[convert] unexpected extra argument: ${positional[1]}\n`)
+    process.exit(2)
+  }
+  return { dryRun, filter: positional[0] || null }
 }
 
 // ---------------------------------------------------------------------------
@@ -116,7 +115,7 @@ function projectPass (pass) {
   const out = { name: pass.name, program: pass.program }
   out.inputs = pass.inputs || {}
   if (pass.uniforms !== undefined) out.uniforms = pass.uniforms
-  out.outputs = pass.outputs || {}
+  if (pass.outputs !== undefined) out.outputs = pass.outputs
   // Execution modifiers (mostly used by agent/compute effects).
   if (pass.drawMode !== undefined) out.drawMode = pass.drawMode
   if (pass.drawBuffers !== undefined) out.drawBuffers = pass.drawBuffers
@@ -310,14 +309,33 @@ function* enumerateEffects (filter) {
 }
 
 async function main () {
-  const argv = process.argv.slice(2)
-  const dryRun = argv.includes('--dry-run')
-  const filter = argv.find(a => !a.startsWith('--')) || null
+  const { dryRun, filter } = parseCliArgs(process.argv.slice(2))
 
-  let written = 0
+  // Reference engine path comes from NM_REFERENCE_ROOT (a checkout of the Noisemaker
+  // reference repo); this repo does not assume a sibling checkout.
+  if (!process.env.NM_REFERENCE_ROOT) {
+    throw new Error('NM_REFERENCE_ROOT is not set. Point it at a checkout of the Noisemaker\n'
+      + 'reference repo (the JS/WebGL2 engine), e.g. NM_REFERENCE_ROOT=/path/to/noisemaker.\n'
+      + 'This repo does NOT assume a sibling checkout.')
+  }
+  REFERENCE_ROOT = resolve(process.env.NM_REFERENCE_ROOT)
+  EFFECTS_DIR = join(REFERENCE_ROOT, 'shaders', 'effects')
+  OUT_DIR = process.env.NM_OUT_DIR
+    ? resolve(process.env.NM_OUT_DIR)
+    : resolve(__dirname, '..', 'qt', 'noisemaker', 'effects')
+
+  const manifestPath = join(EFFECTS_DIR, 'manifest.json')
+  try {
+    MANIFEST = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  } catch (err) {
+    process.stderr.write(`[convert] FATAL: cannot read manifest ${manifestPath} — ${err?.message || err}\n`)
+    process.exit(1)
+  }
+
   let failed = 0
   const errors = []
   const preservedLayouts = []
+  const pending = []
 
   let validateEffectDefinition = null
   const validatorPath = join(REFERENCE_ROOT, 'shaders', 'src', 'runtime', 'effect-validator.js')
@@ -374,20 +392,27 @@ async function main () {
     const def = convertEffect(instance, namespace, name, existing)
     const preserved = portAuthoredLayouts(instance, existing)
     if (preserved) preservedLayouts.push(`${namespace}/${func}`)
-    if (!dryRun) {
-      mkdirSync(outNsDir, { recursive: true })
-      writeFileSync(outPath, JSON.stringify(def, null, 2) + '\n')
-    }
-    written++
-    process.stderr.write(`[convert] ${namespace}/${name} -> Effects/${namespace}/${func}.json${preserved ? ' (+port uniformLayouts)' : ''}${dryRun ? ' (dry-run)' : ''}\n`)
+    pending.push({ namespace, name, func, outNsDir, outPath, preserved, content: JSON.stringify(def, null, 2) + '\n' })
   }
 
-  process.stderr.write(`\n[convert] ${dryRun ? 'would write' : 'wrote'} ${written} effect(s), ${failed} failed.\n`)
+  if (failed > 0) {
+    process.stderr.write(`\n[convert] converted ${pending.length} effect(s), ${failed} failed; aborting without writing.\n`)
+    for (const e of errors) process.stderr.write(`  ! ${e}\n`)
+    process.exit(1)
+  }
+
+  for (const item of pending) {
+    if (!dryRun) {
+      mkdirSync(item.outNsDir, { recursive: true })
+      writeFileSync(item.outPath, item.content)
+    }
+    process.stderr.write(`[convert] ${item.namespace}/${item.name} -> Effects/${item.namespace}/${item.func}.json${item.preserved ? ' (+port uniformLayouts)' : ''}${dryRun ? ' (dry-run)' : ''}\n`)
+  }
+
+  process.stderr.write(`\n[convert] ${dryRun ? 'would write' : 'wrote'} ${pending.length} effect(s), 0 failed.\n`)
   if (preservedLayouts.length) {
     process.stderr.write(`[convert] carried forward port-authored uniformLayouts for ${preservedLayouts.length}: ${preservedLayouts.join(', ')}\n`)
   }
-  for (const e of errors) process.stderr.write(`  ! ${e}\n`)
-  if (failed > 0) process.exit(1)
 }
 
 if (basename(process.argv[1] || '') === 'convert-definitions.mjs') {

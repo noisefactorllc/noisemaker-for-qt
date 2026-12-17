@@ -30,17 +30,30 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-if (!process.env.NM_REFERENCE_ROOT) {
-  throw new Error('NM_REFERENCE_ROOT is not set. Point it at a checkout of the Noisemaker\n'
-    + 'reference repo (the JS/WebGL2 engine), e.g. NM_REFERENCE_ROOT=/path/to/noisemaker.\n'
-    + 'This repo does NOT assume a sibling checkout.')
-}
-const REFERENCE_ROOT = resolve(process.env.NM_REFERENCE_ROOT)
-const EFFECTS_DIR = join(REFERENCE_ROOT, 'shaders', 'effects')
-const OUT_DIR = process.env.NM_OUT_DIR
-  ? resolve(process.env.NM_OUT_DIR)
-  : resolve(__dirname, '..', 'qt', 'noisemaker', 'effects-ui')
+let REFERENCE_ROOT = ''
+let EFFECTS_DIR = ''
+let OUT_DIR = ''
 const STRINGS_FILE = 'strings.en.json'
+
+function parseCliArgs (argv) {
+  let dryRun = false
+  const positional = []
+  for (const arg of argv) {
+    if (arg === '--dry-run') {
+      dryRun = true
+    } else if (arg.startsWith('-')) {
+      process.stderr.write(`[convert-ui] unknown option: ${arg}\n`)
+      process.exit(2)
+    } else {
+      positional.push(arg)
+    }
+  }
+  if (positional.length > 1) {
+    process.stderr.write(`[convert-ui] unexpected extra argument: ${positional[1]}\n`)
+    process.exit(2)
+  }
+  return { dryRun, filter: positional[0] || null }
+}
 
 // Same namespace list as convert-definitions.mjs, so both trees cover the same effects.
 const NAMESPACES = [
@@ -98,17 +111,22 @@ function * enumerateEffects (filter) {
 }
 
 async function main () {
-  const argv = process.argv.slice(2)
-  const dryRun = argv.includes('--dry-run')
-  const filter = argv.find(a => !a.startsWith('--')) || null
+  const { dryRun, filter } = parseCliArgs(process.argv.slice(2))
 
-  // A full run replaces the whole generated tree, so an effect the reference dropped or
-  // renamed cannot linger here.
-  if (!dryRun && !filter && existsSync(OUT_DIR)) rmSync(OUT_DIR, { recursive: true, force: true })
+  if (!process.env.NM_REFERENCE_ROOT) {
+    throw new Error('NM_REFERENCE_ROOT is not set. Point it at a checkout of the Noisemaker\n'
+      + 'reference repo (the JS/WebGL2 engine), e.g. NM_REFERENCE_ROOT=/path/to/noisemaker.\n'
+      + 'This repo does NOT assume a sibling checkout.')
+  }
+  REFERENCE_ROOT = resolve(process.env.NM_REFERENCE_ROOT)
+  EFFECTS_DIR = join(REFERENCE_ROOT, 'shaders', 'effects')
+  OUT_DIR = process.env.NM_OUT_DIR
+    ? resolve(process.env.NM_OUT_DIR)
+    : resolve(__dirname, '..', 'qt', 'noisemaker', 'effects-ui')
 
-  let written = 0
   let failed = 0
   const errors = []
+  const pending = []
   for (const { namespace, name, effectDir, defPath } of enumerateEffects(filter)) {
     let instance
     try {
@@ -124,27 +142,37 @@ async function main () {
       continue
     }
     const { func, def } = convertEffect(instance, namespace, name, effectDir)
-    if (!dryRun) {
-      mkdirSync(join(OUT_DIR, namespace), { recursive: true })
-      writeFileSync(join(OUT_DIR, namespace, `${func}.json`), JSON.stringify(def, null, 2) + '\n')
-    }
-    written++
+    pending.push({ namespace, func, content: JSON.stringify(def, null, 2) + '\n' })
   }
 
   const stringsSrc = join(EFFECTS_DIR, STRINGS_FILE)
-  if (!filter) {
-    if (!existsSync(stringsSrc)) {
-      failed++
-      errors.push(`missing ${stringsSrc}`)
-    } else if (!dryRun) {
+  if (!filter && !existsSync(stringsSrc)) {
+    failed++
+    errors.push(`missing ${stringsSrc}`)
+  }
+
+  if (failed > 0) {
+    process.stderr.write(`[convert-ui] converted ${pending.length} effect(s), ${failed} failed; aborting without writing.\n`)
+    for (const e of errors) process.stderr.write(`  ! ${e}\n`)
+    process.exit(1)
+  }
+
+  // A full run replaces the whole generated tree, so an effect the reference dropped or
+  // renamed cannot linger here.
+  if (!dryRun && !filter && existsSync(OUT_DIR)) rmSync(OUT_DIR, { recursive: true, force: true })
+
+  if (!dryRun) {
+    for (const item of pending) {
+      mkdirSync(join(OUT_DIR, item.namespace), { recursive: true })
+      writeFileSync(join(OUT_DIR, item.namespace, `${item.func}.json`), item.content)
+    }
+    if (!filter) {
       mkdirSync(OUT_DIR, { recursive: true })
       copyFileSync(stringsSrc, join(OUT_DIR, STRINGS_FILE))
     }
   }
 
-  process.stderr.write(`[convert-ui] ${dryRun ? 'would write' : 'wrote'} ${written} effect(s)${filter ? '' : ` + ${STRINGS_FILE}`}, ${failed} failed.\n`)
-  for (const e of errors) process.stderr.write(`  ! ${e}\n`)
-  if (failed > 0) process.exit(1)
+  process.stderr.write(`[convert-ui] ${dryRun ? 'would write' : 'wrote'} ${pending.length} effect(s)${filter ? '' : ` + ${STRINGS_FILE}`}, 0 failed.\n`)
 }
 
 if (basename(process.argv[1] || '') === 'convert-effects-ui.mjs') {

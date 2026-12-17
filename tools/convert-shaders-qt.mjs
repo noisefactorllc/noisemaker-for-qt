@@ -38,20 +38,27 @@ import { join, dirname, resolve, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-// Reference engine path comes from NM_REFERENCE_ROOT (a checkout of the Noisemaker reference
-// repo); this repo does not assume a sibling checkout.
-if (!process.env.NM_REFERENCE_ROOT) {
-  throw new Error('NM_REFERENCE_ROOT is not set. Point it at a checkout of the Noisemaker\n'
-    + 'reference repo (the JS/WebGL2 engine), e.g. NM_REFERENCE_ROOT=/path/to/noisemaker.\n'
-    + 'This repo does NOT assume a sibling checkout.')
+let REFERENCE_ROOT = ''
+let EFFECTS_DIR = ''
+let SHARED_DIR = ''
+let OUT_DIR = ''
+let SHARED_OUT_DIR = ''
+
+function parseCliArgs (argv) {
+  let dryRun = false
+  for (const arg of argv) {
+    if (arg === '--dry-run') {
+      dryRun = true
+    } else if (arg.startsWith('-')) {
+      process.stderr.write(`[convert-shaders] unknown option: ${arg}\n`)
+      process.exit(2)
+    } else {
+      process.stderr.write(`[convert-shaders] unexpected argument: ${arg}\n`)
+      process.exit(2)
+    }
+  }
+  return { dryRun }
 }
-const REFERENCE_ROOT = resolve(process.env.NM_REFERENCE_ROOT)
-const EFFECTS_DIR = join(REFERENCE_ROOT, 'shaders', 'effects')
-const SHARED_DIR = join(REFERENCE_ROOT, 'shaders', 'shared')
-const OUT_DIR = process.env.NM_OUT_DIR
-  ? resolve(process.env.NM_OUT_DIR)
-  : resolve(__dirname, '..', 'qt', 'noisemaker', 'shaders', 'effects')
-const SHARED_OUT_DIR = resolve(OUT_DIR, '..', 'shared')
 
 function isDir (p) {
   try { return statSync(p).isDirectory() } catch { return false }
@@ -86,8 +93,22 @@ function* enumeratePrograms () {
 }
 
 function main () {
-  const argv = process.argv.slice(2)
-  const dryRun = argv.includes('--dry-run')
+  const { dryRun } = parseCliArgs(process.argv.slice(2))
+
+  // Reference engine path comes from NM_REFERENCE_ROOT (a checkout of the Noisemaker
+  // reference repo); this repo does not assume a sibling checkout.
+  if (!process.env.NM_REFERENCE_ROOT) {
+    throw new Error('NM_REFERENCE_ROOT is not set. Point it at a checkout of the Noisemaker\n'
+      + 'reference repo (the JS/WebGL2 engine), e.g. NM_REFERENCE_ROOT=/path/to/noisemaker.\n'
+      + 'This repo does NOT assume a sibling checkout.')
+  }
+  REFERENCE_ROOT = resolve(process.env.NM_REFERENCE_ROOT)
+  EFFECTS_DIR = join(REFERENCE_ROOT, 'shaders', 'effects')
+  SHARED_DIR = join(REFERENCE_ROOT, 'shaders', 'shared')
+  OUT_DIR = process.env.NM_OUT_DIR
+    ? resolve(process.env.NM_OUT_DIR)
+    : resolve(__dirname, '..', 'qt', 'noisemaker', 'shaders', 'effects')
+  SHARED_OUT_DIR = resolve(OUT_DIR, '..', 'shared')
 
   let copied = 0
   let shared = 0
