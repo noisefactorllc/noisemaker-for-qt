@@ -307,6 +307,40 @@ int main() {
         check(dump.value(QStringLiteral("effectKeys")).toObject().value(QStringLiteral("synth.noise")).toString()
                   == QStringLiteral("synth.noise"),
               "effectKeys['synth.noise'] fingerprints to 'synth.noise'");
+
+        const nm::OpSpec* life = reg.getOp(QStringLiteral("points.life"));
+        check(life != nullptr, "points.life op is registered");
+        bool foundMatrixSeed = false;
+        bool matrixSeedInherits = false;
+        bool typeCountInherits = false;
+        if (life) {
+            for (const nm::ParamDef& pd : life->args) {
+                if (pd.name == QStringLiteral("matrixSeed")) {
+                    foundMatrixSeed = true;
+                    matrixSeedInherits = pd.inheritsSeed;
+                } else if (pd.name == QStringLiteral("typeCount")) {
+                    typeCountInherits = pd.inheritsSeed;
+                }
+            }
+        }
+        check(foundMatrixSeed && matrixSeedInherits, "points.life matrixSeed ParamDef sets inheritsSeed=true");
+        check(!typeCountInherits, "points.life typeCount ParamDef leaves inheritsSeed=false");
+        const QJsonArray lifeArgs = dump.value(QStringLiteral("ops")).toObject()
+            .value(QStringLiteral("points.life")).toObject()
+            .value(QStringLiteral("args")).toArray();
+        bool dumpedMatrixSeedInherits = false;
+        bool dumpedTypeCountHasKey = false;
+        for (const QJsonValue& argVal : lifeArgs) {
+            const QJsonObject argObj = argVal.toObject();
+            const QString argName = argObj.value(QStringLiteral("name")).toString();
+            if (argName == QStringLiteral("matrixSeed")) {
+                dumpedMatrixSeedInherits = argObj.value(QStringLiteral("inheritsSeed")).toBool(false);
+            } else if (argName == QStringLiteral("typeCount")) {
+                dumpedTypeCountHasKey = argObj.contains(QStringLiteral("inheritsSeed"));
+            }
+        }
+        check(dumpedMatrixSeedInherits, "dumpSummary() emits inheritsSeed:true on points.life matrixSeed");
+        check(!dumpedTypeCountHasKey, "dumpSummary() omits inheritsSeed on points.life typeCount");
     }
 
     // A data root without effect definitions fails loudly, naming the

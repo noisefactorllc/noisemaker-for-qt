@@ -67,7 +67,7 @@ for (const rel of rels) {
                 const s = sanitizeEnumName(n); if (s && s !== n) choicesToRegister[namespace][func][key][s] = { type: 'Number', value: v }
             }
         }
-        return { name: key, type: spec.type === 'vec4' ? 'color' : spec.type, default: spec.default, enum: enumPath, enumPath, min: spec.min, max: spec.max, uniform: spec.uniform, choices: spec.choices }
+        return { name: key, type: spec.type === 'vec4' ? 'color' : spec.type, default: spec.default, enum: enumPath, enumPath, min: spec.min, max: spec.max, uniform: spec.uniform, choices: spec.choices, ...(spec.inheritsSeed && { inheritsSeed: true }) }
     })
     registerOp(`${namespace}.${func}`, { name: func, args })
     if (Object.keys(choicesToRegister).length) await mergeIntoEnums(choicesToRegister)

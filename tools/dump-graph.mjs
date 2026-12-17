@@ -67,7 +67,7 @@ for (const rel of rels) {
                 const s = sanitizeEnumName ? sanitizeEnumName(n) : n; if (s && s !== n) allChoices[namespace][func][key][s] = { type: 'Number', value: v }
             }
         }
-        return { name: key, type: spec.type === 'vec4' ? 'color' : spec.type, default: spec.default, enum: enumPath, enumPath, min: spec.min, max: spec.max, uniform: spec.uniform, choices: spec.choices }
+        return { name: key, type: spec.type === 'vec4' ? 'color' : spec.type, default: spec.default, enum: enumPath, enumPath, min: spec.min, max: spec.max, uniform: spec.uniform, choices: spec.choices, ...(spec.inheritsSeed && { inheritsSeed: true }) }
     })
     registerOp(`${namespace}.${func}`, { name: func, args })
     if (inst.hidden && inst.deprecatedBy) registerEffectAlias(`${namespace}.${func}`, inst.deprecatedBy)

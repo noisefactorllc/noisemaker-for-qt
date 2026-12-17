@@ -149,7 +149,8 @@ export async function bootstrapReference () {
           min: spec.min,
           max: spec.max,
           uniform: spec.uniform,
-          choices: spec.choices
+          choices: spec.choices,
+          ...(spec.inheritsSeed && { inheritsSeed: true })
         }
       })
       if (registerOp) registerOp(`${namespace}.${func}`, { name: func, args })

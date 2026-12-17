@@ -108,7 +108,7 @@ for (const gate of [
     run('node', [gate], { env })
 }
 if (runCoverage) run('node', ['tools/fixture-coverage.mjs', '--check', '--reference-commit', PIN], { env })
-if (runUnits) run('python3', ['-m', 'unittest', '-v', 'parity.test_artistic_matrix', 'parity.test_harness_contract', 'parity.test_converter_cli'])
+if (runUnits) run('python3', ['-m', 'unittest', '-v', 'parity.test_artistic_matrix', 'parity.test_harness_contract', 'parity.test_converter_cli', 'parity.test_dump_tools'])
 if (runContract) run('python3', ['-m', 'unittest', '-v', 'parity.test_workflow_contract'])
 console.log('scripts/test: selected parity checks passed')
 }

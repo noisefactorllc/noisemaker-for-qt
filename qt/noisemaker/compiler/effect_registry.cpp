@@ -416,6 +416,7 @@ void EffectRegistry::registerEffect(const QByteArray& rawJson) {
         if (hasChoicesField) pd.choicesValue = choicesVal;
         const QJsonValue defaultFromVal = gspec.value(QStringLiteral("defaultFrom"));
         if (defaultFromVal.isString()) pd.defaultFromValue = defaultFromVal;
+        pd.inheritsSeed = gspec.value(QStringLiteral("inheritsSeed")).toBool(false);
 
         spec.args.append(pd);
     }
@@ -542,6 +543,7 @@ QJsonObject EffectRegistry::opSpecToJson(const OpSpec& spec) {
         if (pd.hasMax()) arg.insert(QStringLiteral("max"), pd.maxValue);
         if (pd.hasUniform()) arg.insert(QStringLiteral("uniform"), pd.uniformValue);
         if (pd.hasChoices()) arg.insert(QStringLiteral("choices"), pd.choicesValue);
+        if (pd.inheritsSeed) arg.insert(QStringLiteral("inheritsSeed"), true);
         // NOTE: defaultFrom is deliberately NOT dumped -- dump-registry.mjs's
         // own op-arg shape never includes it (validator-internal only).
         args.append(arg);

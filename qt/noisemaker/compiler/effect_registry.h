@@ -97,6 +97,7 @@ struct ParamDef {
                                // ops-dump consumer; NOT the same filtering
                                // as enum registration (see .cpp).
     QJsonValue defaultFromValue = QJsonValue(QJsonValue::Undefined); // globals[key].defaultFrom
+    bool inheritsSeed = false; // globals[key].inheritsSeed
 
     bool hasDefault() const { return !defaultValue.isUndefined(); }
     bool hasEnumPath() const { return enumPath.isString(); }
