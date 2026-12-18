@@ -4,6 +4,7 @@
 
 #include "ast.h"
 #include "diagnostics.h"
+#include "draws.h"
 #include "effect_registry.h"
 #include "enums.h"
 #include "js_syntax.h"
@@ -331,6 +332,9 @@ private:
     QSet<QString> reportedAutomationCycles_;
     QStringList programSearchOrder_;
     int tempIndex_ = 0;
+    uint32_t programSeed_ = 0;  // the `seed <N>` directive's value; 0 when absent
+    bool hasSeedDirective_ = false;  // seeds inherit only from a `seed <N>` program
+    QStringList authoredSeedsOut_;   // seed parameters the program set, in order
     QString shadersVersion_;
     bool isLegacy1x_ = false;
     QSet<QString> seenElementIds_;
@@ -402,7 +406,9 @@ private:
     bool isOwnChoice(const ParamDef& def, const QString& name);
     QJsonValue resolveArgs(QJsonArray& chain, const OpSpec& spec, const QJsonObject& call, const QString& opName,
                             const QJsonObject& original, QJsonObject& args, const QString& writeName,
-                            QJsonArray* authoredInputs = nullptr, bool* duplicateId = nullptr);
+                            QJsonArray* authoredInputs = nullptr, bool* duplicateId = nullptr,
+                            const QString& elementKey = QString(),
+                            QJsonObject* inheritedSeeds = nullptr);
     void resolveSurfaceArg(QJsonArray& chain, const ParamDef& def, const QJsonValue& node, const QJsonObject& call,
                             QJsonObject& args, const QString& argKey, const QString& writeName);
     static bool isVecColorConstructor(const ParamDef& def, const QJsonValue& node);
@@ -1579,15 +1585,28 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
             }
         }
 
-        QJsonObject args;
-        const QJsonValue argSources = resolveArgs(chain, *spec, call, opName, original, args, writeName,
-                                                   authoredInputsPtr, &duplicateId);
-
-        const int idx = tempIndex_++;
         QJsonObject step;
         step.insert(QStringLiteral("op"), opName);
-        step.insert(QStringLiteral("args"), args);
         nameElement(step, original, call);
+        // The draw key carries the element's key name, so the seed a
+        // parameter inherits depends on where the element sits, not on the
+        // order of the draws around it (reference: joinKey(elementKey, ...)).
+        const QString keyName = step.value(QStringLiteral("keyName")).toString();
+        const QString elementKey = keyName.isEmpty() ? QString() : opName + QLatin1Char('@') + keyName;
+        QJsonObject args;
+        QJsonObject inheritedSeeds;
+        authoredSeedsOut_.clear();
+        const QJsonValue argSources = resolveArgs(chain, *spec, call, opName, original, args, writeName,
+                                                   authoredInputsPtr, &duplicateId, elementKey, &inheritedSeeds);
+
+        const int idx = tempIndex_++;
+        step.insert(QStringLiteral("args"), args);
+        if (!inheritedSeeds.isEmpty()) step.insert(QStringLiteral("inheritedSeeds"), inheritedSeeds);
+        if (!authoredSeedsOut_.isEmpty()) {
+            QJsonArray authoredSeeds;
+            for (const QString& seedName : authoredSeedsOut_) authoredSeeds.append(seedName);
+            step.insert(QStringLiteral("authoredSeeds"), authoredSeeds);
+        }
         step.insert(QStringLiteral("from"), fromInput == -1 ? QJsonValue(QJsonValue::Null) : QJsonValue(fromInput));
         step.insert(QStringLiteral("temp"), idx);
         if (starterHasInput && !isLegacy1x_) {
@@ -1622,13 +1641,15 @@ bool matchesRefPattern(const QString& name, const QString& prefix) {
 
 QJsonValue Validator::resolveArgs(QJsonArray& chain, const OpSpec& spec, const QJsonObject& call,
                                    const QString& opName, const QJsonObject& original, QJsonObject& args,
-                                   const QString& writeName, QJsonArray* authoredInputs, bool* duplicateId) {
+                                   const QString& writeName, QJsonArray* authoredInputs, bool* duplicateId,
+                                   const QString& elementKey, QJsonObject* inheritedSeeds) {
     const bool hasKw = call.contains(QStringLiteral("kwargs"));
     QJsonObject kw = hasKw ? call.value(QStringLiteral("kwargs")).toObject() : QJsonObject();
     const QJsonArray callArgs = call.value(QStringLiteral("args")).toArray();
     QSet<QString> seen;
     QJsonObject argSources;
     bool haveArgSources = false;
+    QStringList inheritable;
 
     int posCursor = 0;
     const bool byIndex = !hasKw || call.contains(QStringLiteral("positionalsByIndex"));
@@ -1665,6 +1686,19 @@ QJsonValue Validator::resolveArgs(QJsonArray& chain, const OpSpec& spec, const Q
         node = substitute(node);
         const QString argKey = def.name;
         if (fromKeyword) seen.insert(def.name);
+        // Effect seeds the program did not set inherit from the scope seed,
+        // and one the program did set is recorded beside them (reference
+        // validator.js: `authoredSeeds` and `inheritable`). The draw is keyed
+        // by the element's key name so one element's seeds never shift
+        // another's.
+        const bool isSeedParam = def.name == QStringLiteral("seed") || def.inheritsSeed;
+        if (isSeedParam && hasSeedDirective_) {
+            if (!node.isUndefined() && fromKeyword) {
+                authoredSeedsOut_.append(def.name);
+            } else if (node.isUndefined() && inheritedSeeds != nullptr && !elementKey.isEmpty()) {
+                inheritable.append(def.name);
+            }
+        }
         if (nodeType(node) == NodeKind::Chain) {
             const QJsonArray entries = node.toObject().value(QStringLiteral("chain")).toArray();
             const bool onlyCalls = std::all_of(entries.constBegin(), entries.constEnd(), [](const QJsonValue& entry) { return nodeType(entry) == NodeKind::Call; });
@@ -1724,6 +1758,25 @@ QJsonValue Validator::resolveArgs(QJsonArray& chain, const OpSpec& spec, const Q
             // header).
             resolveNumericArg(def, node, call, spec, args, argKey);
         }
+    }
+
+    // Effect seeds the program did not set inherit from the scope's seed: a
+    // draw over the parameter's whole-number range (reference validator.js).
+    for (const QString& name : inheritable) {
+        const ParamDef* found = nullptr;
+        for (const ParamDef& candidate : spec.args) {
+            if (candidate.name == name) {
+                found = &candidate;
+                break;
+            }
+        }
+        if (found == nullptr) continue;
+        const ParamDef& def = *found;
+        if (!def.hasMin() || !def.hasMax() || !def.minValue.isDouble() || !def.maxValue.isDouble()) continue;
+        const QString key = elementKey + QLatin1Char('/') + def.name + QStringLiteral("/inherit");
+        const uint32_t draw = draws::drawU32(programSeed_, key);
+        args.insert(def.name, draws::randIntFrom(draw, std::ceil(def.minAsDouble()), std::floor(def.maxAsDouble())));
+        inheritedSeeds->insert(def.name, true);
     }
 
     if (hasKw && kw.contains(QStringLiteral("_id"))) {
@@ -2706,6 +2759,14 @@ QJsonObject Validator::run(const QJsonObject& ast) {
         shadersVersion_.clear();
     }
     isLegacy1x_ = shadersVersion_.startsWith(QStringLiteral("1"));
+    // A program without a seed directive draws from 0 (reference validator.js:
+    // `programSeed = ast.seed ? ast.seed.value : 0`).
+    const QJsonValue seedDirective = ast.value(QStringLiteral("seed"));
+    if (seedDirective.isObject()
+        && seedDirective.toObject().value(QStringLiteral("value")).isDouble()) {
+        programSeed_ = static_cast<uint32_t>(seedDirective.toObject().value(QStringLiteral("value")).toDouble());
+        hasSeedDirective_ = true;
+    }
     reserveElementIds(ast.value(QStringLiteral("plans")));
     reserveElementIds(ast.value(QStringLiteral("vars")));
 

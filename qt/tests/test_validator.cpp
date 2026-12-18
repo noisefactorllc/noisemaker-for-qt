@@ -1293,6 +1293,61 @@ int main(int argc, char** argv) {
               "noise(xScale:) is S001 (xScale is not an alias of scaleX in the registry)");
     }
 
+    // ==================================================================
+    // inheritsSeed: an unauthored `seed` or `inheritsSeed: true` parameter
+    // inherits the program seed's draw. Expected values come from the
+    // reference engine on this exact program:
+    //   synth.noise seed 84, render.pointsEmit seed 81, points.life
+    //   matrixSeed 935 (seed 1234).
+    // ==================================================================
+    {
+        const QJsonObject out = validateSrc(QStringLiteral(
+            "search synth, points, render\nseed 1234\n"
+            "noise().pointsEmit().life().pointsRender().write(o0)\nrender(o0)\n"));
+        check(diags(out).isEmpty(), "seed 1234 life() program validates with no diagnostics");
+        const QJsonArray chain = out.value(QStringLiteral("plans")).toArray().at(0).toObject()
+            .value(QStringLiteral("chain")).toArray();
+        QJsonObject noiseArgs, emitArgs, lifeArgs, lifeInherited;
+        for (const QJsonValue& entry : chain) {
+            const QJsonObject entryObj = entry.toObject();
+            const QString op = entryObj.value(QStringLiteral("op")).toString();
+            if (op == QStringLiteral("synth.noise")) noiseArgs = entryObj.value(QStringLiteral("args")).toObject();
+            else if (op == QStringLiteral("render.pointsEmit")) emitArgs = entryObj.value(QStringLiteral("args")).toObject();
+            else if (op == QStringLiteral("points.life")) {
+                lifeArgs = entryObj.value(QStringLiteral("args")).toObject();
+                lifeInherited = entryObj.value(QStringLiteral("inheritedSeeds")).toObject();
+            }
+        }
+        check(noiseArgs.value(QStringLiteral("seed")).toDouble() == 84.0,
+              "seed 1234 derives synth.noise seed 84");
+        check(emitArgs.value(QStringLiteral("seed")).toDouble() == 81.0,
+              "seed 1234 derives render.pointsEmit seed 81");
+        check(lifeArgs.value(QStringLiteral("matrixSeed")).toDouble() == 935.0,
+              "seed 1234 derives points.life matrixSeed 935 through inheritsSeed");
+        check(lifeInherited.value(QStringLiteral("matrixSeed")).toBool(false),
+              "points.life reports matrixSeed as an inherited seed");
+        check(!lifeInherited.contains(QStringLiteral("typeCount")),
+              "points.life reports typeCount as authored-default, not inherited");
+
+        const QJsonObject authored = validateSrc(QStringLiteral(
+            "search synth, points, render\nseed 1234\n"
+            "noise().pointsEmit().life(matrixSeed: 7).pointsRender().write(o0)\nrender(o0)\n"));
+        const QJsonArray authoredChain = authored.value(QStringLiteral("plans")).toArray().at(0).toObject()
+            .value(QStringLiteral("chain")).toArray();
+        bool foundAuthored = false;
+        for (const QJsonValue& entry : authoredChain) {
+            const QJsonObject entryObj = entry.toObject();
+            if (entryObj.value(QStringLiteral("op")).toString() != QStringLiteral("points.life")) continue;
+            const QJsonArray authoredSeeds = entryObj.value(QStringLiteral("authoredSeeds")).toArray();
+            foundAuthored = entryObj.value(QStringLiteral("args")).toObject()
+                .value(QStringLiteral("matrixSeed")).toDouble() == 7.0
+                && !entryObj.contains(QStringLiteral("inheritedSeeds"))
+                && authoredSeeds.size() == 1
+                && authoredSeeds.at(0).toString() == QStringLiteral("matrixSeed");
+        }
+        check(foundAuthored, "an authored matrixSeed overrides the inherited draw");
+    }
+
     if (g_failures == 0) {
         std::printf("ALL PASS (test_validator)\n");
         return 0;
