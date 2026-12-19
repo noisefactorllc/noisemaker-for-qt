@@ -181,6 +181,11 @@ private:
     QJsonObject seedDirective_;
     bool hasShaders_ = false;
     QJsonObject shadersDirective_;
+    // A `let` at a part body's top level: a '.' on a later line starts the
+    // part's chain tail instead of continuing the let's expression
+    // (reference parser.js parsingPartLetExpression / isPartLetTailDot).
+    bool parsingPartLetExpression_ = false;
+    int partLetExpressionStart_ = -1;
 
     // --- cursor helpers ---------------------------------------------
     bool inBounds(int idx) const { return idx >= 0 && idx < tokens_.size(); }
@@ -301,8 +306,15 @@ private:
     void parseShadersDirective(bool hasOtherStatements);
     void validateNamespace(const Token& token);
     QJsonArray parseBlock();
-    QJsonObject parseStatement();
+    QJsonObject parseStatement(bool inPartBody = false);
     QJsonArray parseChain(const QString& context);
+    QJsonObject parseChainElement(const QString& context);
+    QJsonArray parseChainTail();
+    bool isPartLetTailDot(int index) const;
+    bool isPartDeclStart() const;
+    QJsonObject parsePartDecl();
+    QJsonArray parsePartBody();
+    QJsonObject toUse(const QJsonObject& call);
     QJsonObject parseWriteCall();
     QJsonValue parseWriteId();
     void skipComments() { while (peek().type == TokenType::COMMENT) advance(); }
@@ -328,11 +340,33 @@ bool Parser::hasCallAfterDot(int index) const {
     int i = index + 1;
     if (typeAt(i) != TokenType::DOT) return false;
     while (typeAt(i) == TokenType::DOT) {
+        if (isPartLetTailDot(i)) return false;
         const Token* seg = tokenAt(i + 1);
         if (!seg || !memberTokenTypes().contains(seg->type)) return false;
         i += 2;
     }
     return typeAt(i) == TokenType::LPAREN;
+}
+
+// Whether the DOT at `index` starts a part body's chain tail rather than
+// continuing a part-level let's expression: the DOT is on a later line than
+// the token before it, outside any bracket opened since the expression began
+// (reference parser.js isPartLetTailDot).
+bool Parser::isPartLetTailDot(int index) const {
+    if (!parsingPartLetExpression_) return false;
+    if (typeAt(index) != TokenType::DOT) return false;
+    int depth = 0;
+    for (int i = partLetExpressionStart_; i < index; ++i) {
+        const QString t = typeAt(i);
+        if (t == TokenType::LPAREN || t == TokenType::LBRACKET || t == TokenType::LBRACE) ++depth;
+        else if (t == TokenType::RPAREN || t == TokenType::RBRACKET || t == TokenType::RBRACE) --depth;
+    }
+    if (depth != 0) return false;
+    int previous = index - 1;
+    while (typeAt(previous) == TokenType::COMMENT) --previous;
+    const int line = inBounds(index) ? tokens_.at(index).line : 0;
+    const int previousLine = inBounds(previous) ? tokens_.at(previous).line : line;
+    return line > previousLine;
 }
 
 QJsonObject Parser::parseRenderDirective() {
@@ -350,6 +384,7 @@ QJsonObject Parser::parseRenderDirective() {
 QJsonObject Parser::parseProgram() {
     QJsonArray plans;
     QJsonArray vars;
+    QJsonArray parts;
     QJsonObject render;
     bool hasRender = false;
     QJsonArray trailingComments;
@@ -372,7 +407,7 @@ QJsonObject Parser::parseProgram() {
             continue;
         }
         if (peek().type == TokenType::SEARCH) {
-            if (!plans.isEmpty() || !vars.isEmpty() || hasRender) {
+            if (!plans.isEmpty() || !vars.isEmpty() || !parts.isEmpty() || hasRender) {
                 const Token t = peek();
                 throw parserErrorAt(QStringLiteral("P004"),
                                     QStringLiteral("'search' directive must appear before other statements"), t);
@@ -382,11 +417,23 @@ QJsonObject Parser::parseProgram() {
         }
         const bool seed = isDirectiveStart(QStringLiteral("seed"));
         if (seed || isDirectiveStart(QStringLiteral("migration"))) {
-            parseIntegerDirective(seed, !plans.isEmpty() || !vars.isEmpty() || hasRender);
+            parseIntegerDirective(seed, !plans.isEmpty() || !vars.isEmpty() || !parts.isEmpty() || hasRender);
             continue;
         }
         if (isDirectiveStart(QStringLiteral("shaders"))) {
-            parseShadersDirective(!plans.isEmpty() || !vars.isEmpty() || hasRender);
+            parseShadersDirective(!plans.isEmpty() || !vars.isEmpty() || !parts.isEmpty() || hasRender);
+            continue;
+        }
+        // `part <name> {` declares a part. `part` is not a keyword.
+        if (isPartDeclStart()) {
+            QJsonObject decl = parsePartDecl();
+            if (!leadingComments.isEmpty()) {
+                decl.insert(QStringLiteral("leadingComments"), leadingComments);
+            }
+            // Statement order, as for a let (reference planIndex).
+            decl.insert(QStringLiteral("_planIndex"), plans.size());
+            parts.append(decl);
+            while (peek().type == TokenType::SEMICOLON) advance();
             continue;
         }
         if (peek().type == TokenType::RENDER) {
@@ -435,6 +482,7 @@ QJsonObject Parser::parseProgram() {
     program.insert(QStringLiteral("type"), NodeKind::Program);
     program.insert(QStringLiteral("plans"), plans);
     program.insert(QStringLiteral("render"), hasRender ? QJsonValue(render) : QJsonValue(QJsonValue::Null));
+    if (!parts.isEmpty()) program.insert(QStringLiteral("parts"), parts);
     if (!vars.isEmpty()) program.insert(QStringLiteral("vars"), vars);
     if (!seedDirective_.isEmpty()) program.insert(QStringLiteral("seed"), seedDirective_);
     if (!migrationDirective_.isEmpty()) program.insert(QStringLiteral("migration"), migrationDirective_);
@@ -450,6 +498,124 @@ QJsonObject Parser::parseProgram() {
     namespaceMeta.insert(QStringLiteral("searchOrder"), searchOrderJson);
     program.insert(QStringLiteral("namespace"), namespaceMeta);
     return keepPrivateKeys_ ? program : stripPrivatePos(program).toObject();
+}
+
+// `part <name> {` declares a part. `part` is not a keyword (reference
+// parser.js isPartDeclStart).
+bool Parser::isPartDeclStart() const {
+    const Token& t = peek();
+    const Token* name = tokenAt(current_ + 1);
+    const Token* brace = tokenAt(current_ + 2);
+    return t.type == TokenType::IDENT && t.lexeme == QStringLiteral("part")
+        && name && name->type == TokenType::IDENT
+        && brace && brace->type == TokenType::LBRACE;
+}
+
+QJsonObject Parser::parsePartDecl() {
+    const Token t = advance(); // consume 'part'
+    const QString name = advance().lexeme;
+    const QJsonArray body = parsePartBody();
+    QJsonObject node;
+    node.insert(QStringLiteral("type"), NodeKind::PartDecl);
+    node.insert(QStringLiteral("name"), name);
+    node.insert(QStringLiteral("body"), body);
+    node.insert(QStringLiteral("loc"), ast::loc(t.line, t.col));
+    return node;
+}
+
+// A part body holds chain tails ('.' elements) and statements. A part has no
+// maybe tails in this port (maybe is not parsed), so only '.' starts one.
+QJsonArray Parser::parsePartBody() {
+    expect(TokenType::LBRACE, QStringLiteral("Expect '{'"));
+    QJsonArray body;
+    while (true) {
+        const QJsonArray leadingComments = collectComments();
+        if (peek().type == TokenType::RBRACE) break;
+        QJsonObject stmt;
+        if (peek().type == TokenType::DOT) {
+            QJsonObject tail;
+            tail.insert(QStringLiteral("type"), NodeKind::ChainTail);
+            tail.insert(QStringLiteral("chain"), parseChainTail());
+            stmt = tail;
+        } else {
+            stmt = parseStatement(true);
+        }
+        if (!leadingComments.isEmpty()) stmt.insert(QStringLiteral("leadingComments"), leadingComments);
+        body.append(stmt);
+        while (peek().type == TokenType::SEMICOLON) advance();
+    }
+    expect(TokenType::RBRACE, QStringLiteral("Expect '}'"));
+    return body;
+}
+
+// A chain fragment that continues another chain: '.' elements, up to a token
+// that cannot continue it (reference parseChainTail, without maybe tails).
+QJsonArray Parser::parseChainTail() {
+    QJsonArray calls;
+    while (true) {
+        const int savedPos = current_;
+        const QJsonArray leadingComments = collectComments();
+        if (peek().type != TokenType::DOT) {
+            current_ = savedPos;
+            break;
+        }
+        advance(); // consume '.'
+        const QJsonArray postDotComments = collectComments();
+        QJsonArray allComments;
+        for (const QJsonValue& c : leadingComments) allComments.append(c);
+        for (const QJsonValue& c : postDotComments) allComments.append(c);
+        QJsonObject element = parseChainElement(QStringLiteral("statement"));
+        if (!allComments.isEmpty()) element.insert(QStringLiteral("leadingComments"), allComments);
+        calls.append(element);
+    }
+    return calls;
+}
+
+// One chain element after a '.', in statement or expression context
+// (reference parseChainElement). Kept in one place so a chain head, a chain
+// body and a part's chain tail become the same node types, `use()` included.
+QJsonObject Parser::parseChainElement(const QString& context) {
+    const QString nextType = peek().type;
+    if (nextType == TokenType::WRITE || nextType == TokenType::WRITE3D) {
+        if (context == QStringLiteral("expression")) {
+            const Token t = peek();
+            throw parserErrorAt(QStringLiteral("P005"),
+                                QStringLiteral("'.write()' is only allowed in statement context"), t);
+        }
+        return parseWriteCall();
+    }
+    if (nextType == TokenType::SUBCHAIN) return parseSubchainCall();
+    const QJsonObject call = parseCall();
+    if (call.value(QStringLiteral("type")).toString() == NodeKind::Call
+        && call.value(QStringLiteral("name")).toString() == QStringLiteral("use")) {
+        return toUse(call);
+    }
+    return call;
+}
+
+// `use(partName, _id: ...)`: the chain node that expands a part where it is
+// written (reference toUse). The part is the one positional argument; every
+// other argument is by name.
+QJsonObject Parser::toUse(const QJsonObject& call) {
+    const QJsonArray args = call.value(QStringLiteral("args")).toArray();
+    if (args.size() != 1) {
+        const QJsonObject loc = call.value(QStringLiteral("loc")).toObject();
+        Token t;
+        t.line = loc.value(QStringLiteral("line")).toInt();
+        t.col = loc.value(QStringLiteral("col")).toInt();
+        t.hasLine = t.line > 0;
+        t.hasCol = t.col > 0;
+        throw parserErrorAt(QStringLiteral("P007"),
+                            QStringLiteral("use() takes one part, and its other arguments by name"), t);
+    }
+    QJsonObject node;
+    node.insert(QStringLiteral("type"), NodeKind::Use);
+    node.insert(QStringLiteral("target"), args.at(0));
+    node.insert(QStringLiteral("loc"), call.value(QStringLiteral("loc")));
+    if (call.value(QStringLiteral("kwargs")).isObject()) {
+        node.insert(QStringLiteral("kwargs"), call.value(QStringLiteral("kwargs")));
+    }
+    return node;
 }
 
 void Parser::parseSearchDirective() {
@@ -624,7 +790,7 @@ QJsonArray Parser::parseBlock() {
     return body;
 }
 
-QJsonObject Parser::parseStatement() {
+QJsonObject Parser::parseStatement(bool inPartBody) {
     if (peek().type == TokenType::SEARCH) {
         const Token t = peek();
         throw parserErrorAt(QStringLiteral("P004"),
@@ -638,7 +804,20 @@ QJsonObject Parser::parseStatement() {
             const Token t = peek();
             throw parserErrorAt(QStringLiteral("P001"), QStringLiteral("Expected expression after '='"), t);
         }
-        const QJsonObject expr = parseAdditive();
+        const bool previousPartLetExpression = parsingPartLetExpression_;
+        const int previousPartLetExpressionStart = partLetExpressionStart_;
+        parsingPartLetExpression_ = inPartBody;
+        partLetExpressionStart_ = inPartBody ? current_ : -1;
+        QJsonObject expr;
+        try {
+            expr = parseAdditive();
+        } catch (...) {
+            parsingPartLetExpression_ = previousPartLetExpression;
+            partLetExpressionStart_ = previousPartLetExpressionStart;
+            throw;
+        }
+        parsingPartLetExpression_ = previousPartLetExpression;
+        partLetExpressionStart_ = previousPartLetExpressionStart;
         QJsonObject node;
         node.insert(QStringLiteral("type"), NodeKind::VarAssign);
         node.insert(QStringLiteral("name"), name);
@@ -727,9 +906,13 @@ QJsonObject Parser::parseStatement() {
 }
 
 QJsonArray Parser::parseChain(const QString& context) {
-    const QJsonObject firstCall = parseCall();
+    QJsonObject head = parseCall();
+    if (head.value(QStringLiteral("type")).toString() == NodeKind::Call
+        && head.value(QStringLiteral("name")).toString() == QStringLiteral("use")) {
+        head = toUse(head);
+    }
     QJsonArray calls;
-    calls.append(firstCall);
+    calls.append(head);
     while (true) {
         // Comments can appear before the DOT in a chain (e.g. `noise() \n
         // // comment \n .bloom()`); if there is no DOT after them, restore
@@ -740,31 +923,18 @@ QJsonArray Parser::parseChain(const QString& context) {
             current_ = savedPos;
             break;
         }
+        // A part-level let ends at a '.' on a later line: the DOT begins the
+        // part's chain tail (reference parseChain's isPartLetTailDot guard).
+        if (context == QStringLiteral("expression") && isPartLetTailDot(current_)) {
+            current_ = savedPos;
+            break;
+        }
         advance(); // consume '.'
         const QJsonArray postDotComments = collectComments();
         QJsonArray allComments;
         for (const QJsonValue& c : leadingComments) allComments.append(c);
         for (const QJsonValue& c : postDotComments) allComments.append(c);
-
-        const QString nextType = peek().type;
-        if (nextType == TokenType::WRITE || nextType == TokenType::WRITE3D) {
-            if (context == QStringLiteral("expression")) {
-                const Token t = peek();
-                throw parserErrorAt(QStringLiteral("P005"),
-                                    QStringLiteral("'.write()' is only allowed in statement context"), t);
-            }
-            QJsonObject writeNode = parseWriteCall();
-            if (!allComments.isEmpty()) writeNode.insert(QStringLiteral("leadingComments"), allComments);
-            calls.append(writeNode);
-            continue;
-        }
-        if (nextType == TokenType::SUBCHAIN) {
-            QJsonObject subchainNode = parseSubchainCall();
-            if (!allComments.isEmpty()) subchainNode.insert(QStringLiteral("leadingComments"), allComments);
-            calls.append(subchainNode);
-            continue;
-        }
-        QJsonObject call = parseCall();
+        QJsonObject call = parseChainElement(context);
         if (!allComments.isEmpty()) call.insert(QStringLiteral("leadingComments"), allComments);
         calls.append(call);
     }
@@ -1045,7 +1215,10 @@ QJsonObject Parser::parseCall() {
     bool keyword = false;
     bool positional = false;
     const bool allowMixed = nameToken.lexeme == QStringLiteral("midi")
-        || nameToken.lexeme == QStringLiteral("audio");
+        || nameToken.lexeme == QStringLiteral("audio")
+        // use() takes its part positionally and every other argument by
+        // name, so the mixed form is the only written form it has.
+        || nameToken.lexeme == QStringLiteral("use");
     skipComments();
     if (peek().type != TokenType::RPAREN) {
         while (true) {

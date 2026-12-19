@@ -1167,6 +1167,77 @@ void testKeyedExternalTextures(nm::EffectRegistry& reg) {
     check(threwRange, "2.x resolveUniformValue throws std::range_error when automated int exceeds |x| < 2^24");
 }
 
+// GAP-068: part/use declarations expand at each use site, name each instance
+// (S014 primes a colliding `_id:`), and carry the use path on the expanded
+// step's idScope so a media() texture id is scoped and primed.
+void testPartUseScopedMediaIds(nm::EffectRegistry& reg) {
+    const QString src = QStringLiteral(
+        "search synth, mixer\n"
+        "part p {\n"
+        "  .blendMode(blendTex: media(_id: \"photo\"))\n"
+        "}\n"
+        "noise().use(p, _id: \"use_2\").use(p, _id: \"use_2\").write(o0)\n"
+        "render(o0)\n");
+    const QJsonObject val = compileValidate(src, reg);
+
+    const QJsonArray diags = val.value(QStringLiteral("diagnostics")).toArray();
+    QJsonObject s014;
+    for (const QJsonValue& dv : diags) {
+        if (dv.toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S014")) s014 = dv.toObject();
+    }
+    check(!s014.isEmpty(), "part/use: the second use's _id: collides and emits S014");
+    check(s014.value(QStringLiteral("severity")).toString() == QStringLiteral("warning"),
+          "part/use: S014 is a warning");
+    const QJsonObject loc = s014.value(QStringLiteral("location")).toObject();
+    check(loc.value(QStringLiteral("line")).toInt() == 5 && loc.value(QStringLiteral("column")).toInt() == 30,
+          "part/use: S014 points at the second use() call");
+    check(s014.value(QStringLiteral("message")).toString()
+              == QStringLiteral("'use_2' is another element's _id:, so this element draws as 'use_2''"),
+          "part/use: S014 names the primed key");
+    check(s014.value(QStringLiteral("identifier")).toString() == QStringLiteral("[Use]"),
+          "part/use: S014 identifies the use node");
+
+    const QJsonArray plans = val.value(QStringLiteral("plans")).toArray();
+    check(plans.size() == 1, "part/use: the program compiles to one plan");
+    const QJsonArray chain = plans.first().toObject().value(QStringLiteral("chain")).toArray();
+    QStringList mediaScopes;
+    QStringList mediaIds;
+    QStringList blendKeyNames;
+    for (const QJsonValue& sv : chain) {
+        const QJsonObject step = sv.toObject();
+        const QJsonObject args = step.value(QStringLiteral("args")).toObject();
+        if (step.value(QStringLiteral("op")).toString() == QStringLiteral("synth.media")) {
+            mediaScopes.append(step.value(QStringLiteral("idScope")).toString());
+            mediaIds.append(args.value(QStringLiteral("_id")).toString());
+        }
+        if (step.value(QStringLiteral("op")).toString() == QStringLiteral("mixer.blendMode")) {
+            blendKeyNames.append(step.value(QStringLiteral("keyName")).toString());
+        }
+    }
+    check(mediaScopes == QStringList({QStringLiteral("use_2"), QStringLiteral("use_2'")}),
+          "part/use: each expanded media step carries its use path as idScope");
+    check(mediaIds == QStringList({QStringLiteral("photo"), QStringLiteral("photo")}),
+          "part/use: the scoped media steps keep the part's own _id:");
+    check(blendKeyNames == QStringList({QStringLiteral("blendMode_1"), QStringLiteral("blendMode_1")}),
+          "part/use: each use names the part body's element from 1");
+
+    const auto exp = nm::expand(val, reg);
+    check(exp.errors.isEmpty(), "part/use: the program expands without errors");
+    QStringList textureIds;
+    QList<int> stepIndexes;
+    for (const QJsonValue& mv : exp.mediaSteps) {
+        const QJsonObject media = mv.toObject();
+        textureIds.append(media.value(QStringLiteral("textureId")).toString());
+        stepIndexes.append(media.value(QStringLiteral("stepIndex")).toInt());
+    }
+    check(textureIds.contains(QStringLiteral("id_use_2/photo@synth.media_imageTex")),
+          "part/use: scoped media binds id_use_2/photo@synth.media_imageTex");
+    check(textureIds.contains(QStringLiteral("id_use_2'/photo@synth.media_imageTex")),
+          "part/use: primed media binds id_use_2'/photo@synth.media_imageTex");
+    check(stepIndexes.contains(1) && stepIndexes.contains(3),
+          "part/use: the two media steps are step 1 and step 3");
+}
+
 void testLegacy1xUserEffectOverlay(const nm::EffectRegistry& baseReg) {
     nm::EffectRegistry callerReg = baseReg;
     const QByteArray userDef = R"({
@@ -1230,6 +1301,7 @@ int main() {
     testPortableAdmission();
     testEmitterStateSizePreservation(reg);
     testKeyedExternalTextures(reg);
+    testPartUseScopedMediaIds(reg);
     testLegacy1xUserEffectOverlay(reg);
 
     if (g_failures > 0) {

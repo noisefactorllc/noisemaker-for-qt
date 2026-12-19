@@ -34,7 +34,7 @@ target_link_libraries(noisemaker-qt PUBLIC Qt6::Core Qt6::Gui Qt6::OpenGL)
 target_compile_options(noisemaker-qt PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>)
 
-add_executable(noisemaker-qt-export src/main.cpp src/host_inputs.h src/host_inputs.cpp)
+add_executable(noisemaker-qt-export src/main.cpp src/host_inputs.h src/host_inputs.cpp src/media_ids.h)
 target_link_libraries(noisemaker-qt-export PRIVATE noisemaker-qt)
 target_compile_definitions(noisemaker-qt-export PRIVATE
     NM_DATA_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"

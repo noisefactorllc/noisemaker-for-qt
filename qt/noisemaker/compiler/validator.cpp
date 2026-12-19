@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -342,9 +343,49 @@ private:
     QSet<QString> letCalls_, letIdPositions_, usedLetIds_;
     QMap<QString, int> occurrences_;
     QList<QPair<QString, QJsonValue>> duplicateIds_;
+
+    // -------------------------------------------------- parts (reference
+    // validator.js partDecls/withPart/useKeyName). A part is expanded at each
+    // `use` site; its body is a naming body of its own, and the enclosing use
+    // key names give each expanded step its idScope.
+    QMap<QString, QJsonObject> partDecls_;
+    QStringList partStack_;
+    // Enclosing use sites, outermost first: the use's key name (idScope, with
+    // its prime marks) and whether the use carries an `_id:`.
+    QVector<QPair<QString, bool>> usePath_;
+    QStringList keyScope_;  // enclosing use keys ("use@<name>"), outermost first
+    int statementIndex_ = 0;
+    QString idScope() const {
+        QStringList names;
+        for (const auto& u : usePath_) names.append(u.first);
+        return names.join(QLatin1Char('/'));
+    }
+    QString nextOccurrence(const QString& effectName);
+    QString keyNameFor(const QString& occurrence, const QJsonValue& idNode, const QJsonValue& at);
+    QString useKeyName(const QJsonObject& use);
+    QJsonObject resolvePartTarget(const QJsonObject& use, const QString& useKey);
+    void collectPartDecls(const QJsonValue& parts);
+    QSet<QString> authoredIdsIn(const QJsonValue& nodes) const;
+    void enterPart(const QJsonObject& decl, const QJsonObject& use, const QString& useKey);
+    void leavePart();
+    void declarePartLet(const QJsonObject& item, const QJsonObject& use);
+    struct SavedPartState {
+        QSet<QString> authoredIds, claimedNames, givenNames;
+        QMap<QString, int> occurrences;
+        QMap<QString, QJsonValue> shadowed;  // name -> previous symbol (Undefined when absent)
+        QMap<QString, QJsonValue> overrides;  // the enclosing use's let arguments
+        int keyScopeSize = 0;
+        int usePathSize = 0;
+    };
+    QVector<SavedPartState> partStates_;
+    QMap<QString, QJsonValue> partOverrides_;
     void reserveElementIds(const QJsonValue& node);
     void recordLetElements(const QJsonValue& node);
     void nameElement(QJsonObject& step, const QJsonObject& original, const QJsonObject& call);
+    // Move the naming scope recordElementId() carried on the args into the
+    // step: an `_id:` inside a part gets `idScope`, so its identity is
+    // `<use path>/id` (reference settleElementIds).
+    void applyIdScope(QJsonObject& step);
 
     // Statement-order let declaration (reference 9cc041d0, GAP-011): a
     // top-level chain sees only the lets written before it, and the latest
@@ -686,26 +727,257 @@ void Validator::recordLetElements(const QJsonValue& node) {
     }
 }
 
+QString Validator::nextOccurrence(const QString& effectName) {
+    const int n = (occurrences_.value(effectName, 0)) + 1;
+    occurrences_.insert(effectName, n);
+    return effectName + QLatin1Char('_') + QString::number(n);
+}
+
+// An element's key name: its `_id:` if this is the first element of the
+// naming body to claim it, otherwise its occurrence name, with `'` added
+// while that name is an authored id or already given (reference keyNameFor).
+QString Validator::keyNameFor(const QString& occurrence, const QJsonValue& idNode, const QJsonValue& at) {
+    const QString id = literalElementId(idNode);
+    if (!id.isEmpty() && !claimedNames_.contains(id)) {
+        claimedNames_.insert(id);
+        return id;
+    }
+    QString name = occurrence;
+    while (authoredIds_.contains(name) || givenNames_.contains(name)) name += QLatin1Char('\'');
+    givenNames_.insert(name);
+    if (name != occurrence) {
+        pushDiag(QStringLiteral("S014"), at,
+                 QStringLiteral("'%1' is another element's _id:, so this element draws as '%2'").arg(occurrence, name));
+    }
+    return name;
+}
+
+// A use's key name: its `_id:`, checked as an element's, or its occurrence
+// name (reference useKeyName).
+QString Validator::useKeyName(const QJsonObject& use) {
+    const QJsonValue idNode = use.value(QStringLiteral("kwargs")).toObject().value(QStringLiteral("_id"));
+    if (!idNode.isUndefined()) {
+        if (literalElementId(idNode).isEmpty()) {
+            pushDiag(QStringLiteral("S001"), idNode.isObject() && idNode.toObject().contains(QStringLiteral("loc")) ? idNode : QJsonValue(use),
+                     QStringLiteral("_id: takes a string literal of letters, digits and '_' that starts with a letter"));
+            return keyNameFor(nextOccurrence(QStringLiteral("use")), QJsonValue(QJsonValue::Undefined), use);
+        }
+    }
+    return keyNameFor(nextOccurrence(QStringLiteral("use")), idNode, use);
+}
+
+// Parts, by name. A duplicate declaration keeps the first (reference
+// collectPartDecls loop).
+void Validator::collectPartDecls(const QJsonValue& parts) {
+    for (const QJsonValue& d : parts.toArray()) {
+        const QJsonObject decl = d.toObject();
+        const QString name = decl.value(QStringLiteral("name")).toString();
+        if (partDecls_.contains(name)) {
+            pushDiag(QStringLiteral("S012"), d, QStringLiteral("part '%1' is declared twice").arg(name));
+        } else {
+            partDecls_.insert(name, decl);
+        }
+        for (const QJsonValue& itemVal : decl.value(QStringLiteral("body")).toArray()) {
+            const QJsonObject item = itemVal.toObject();
+            // `_` names are meta keywords on a use, so a part's lets cannot take them.
+            if (item.value(QStringLiteral("type")).toString() == NodeKind::VarAssign
+                && item.value(QStringLiteral("name")).toString().startsWith(QLatin1Char('_'))) {
+                pushDiag(QStringLiteral("S012"), d,
+                         QStringLiteral("part '%1': a let name may not start with '_': '%2'")
+                             .arg(name, item.value(QStringLiteral("name")).toString()));
+            }
+        }
+    }
+}
+
+// The authored ids in one naming body, skipping nested part declarations
+// (reference authoredIds).
+QSet<QString> Validator::authoredIdsIn(const QJsonValue& nodes) const {
+    QSet<QString> ids;
+    std::function<void(const QJsonValue&)> visit = [&](const QJsonValue& node) {
+        if (node.isArray()) {
+            for (const QJsonValue& item : node.toArray()) visit(item);
+            return;
+        }
+        if (!node.isObject()) return;
+        const QJsonObject object = node.toObject();
+        if (object.value(QStringLiteral("type")).toString() == NodeKind::PartDecl) return;
+        for (const QJsonValue& idNode : {object.value(QStringLiteral("_id")),
+                                         object.value(QStringLiteral("kwargs")).toObject().value(QStringLiteral("_id"))}) {
+            const QString id = literalElementId(idNode);
+            if (!id.isEmpty()) ids.insert(id);
+        }
+        for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
+            if (it.value().isObject() || it.value().isArray()) visit(it.value());
+        }
+    };
+    visit(nodes);
+    return ids;
+}
+
+// The part a `use` names, checked against the use's arguments (reference
+// resolvePartTarget). A missing target returns an empty object.
+QJsonObject Validator::resolvePartTarget(const QJsonObject& use, const QString& useKey) {
+    Q_UNUSED(useKey);
+    QStringList argNames;
+    const QJsonObject kwargs = use.value(QStringLiteral("kwargs")).toObject();
+    for (const QString& key : kwargs.keys()) {
+        if (!key.startsWith(QLatin1Char('_'))) argNames.append(key);
+    }
+    auto lookUp = [&](const QJsonObject& ident) -> QJsonObject {
+        const QString name = ident.value(QStringLiteral("name")).toString();
+        if (!partDecls_.contains(name)) {
+            QStringList names = partDecls_.keys();
+            pushDiag(QStringLiteral("S012"), use,
+                     QStringLiteral("No part named '%1'. Parts: %2")
+                         .arg(name, names.isEmpty() ? QStringLiteral("none") : names.join(QStringLiteral(", "))));
+            return QJsonObject();
+        }
+        const QJsonObject decl = partDecls_.value(name);
+        if (decl.value(QStringLiteral("_planIndex")).toInt(0) > statementIndex_) {
+            pushDiag(QStringLiteral("S012"), use, QStringLiteral("part '%1' is used before it is declared").arg(name));
+            return QJsonObject();
+        }
+        QSet<QString> lets;
+        for (const QJsonValue& itemVal : decl.value(QStringLiteral("body")).toArray()) {
+            const QJsonObject item = itemVal.toObject();
+            if (item.value(QStringLiteral("type")).toString() == NodeKind::VarAssign) {
+                lets.insert(item.value(QStringLiteral("name")).toString());
+            }
+        }
+        for (const QString& argName : argNames) {
+            if (!lets.contains(argName)) {
+                pushDiag(QStringLiteral("S012"), use,
+                         QStringLiteral("part '%1' has no let '%2'").arg(name, argName));
+            }
+        }
+        return decl;
+    };
+    const QJsonValue target = use.value(QStringLiteral("target"));
+    if (nodeType(target) != NodeKind::Ident) {
+        if (!target.isUndefined()) {
+            pushDiag(QStringLiteral("S012"), use, QStringLiteral("use() takes a part name, or pick() of part names"));
+        }
+        return QJsonObject();
+    }
+    const QJsonObject decl = lookUp(target.toObject());
+    if (!decl.isEmpty() && partStack_.contains(decl.value(QStringLiteral("name")).toString())) {
+        QStringList chain = partStack_;
+        chain.append(decl.value(QStringLiteral("name")).toString());
+        pushDiag(QStringLiteral("S012"), use,
+                 QStringLiteral("part nesting is circular: %1").arg(chain.join(QStringLiteral(" -> "))));
+        return QJsonObject();
+    }
+    return decl;
+}
+
+// Enter a use of `decl`: the use's arguments evaluated where the use is
+// written, the part body's own naming body, key scope and occurrence counts
+// in place (reference withPart, without the random/seed machinery this port
+// does not carry).
+void Validator::enterPart(const QJsonObject& decl, const QJsonObject& use, const QString& useKey) {
+    SavedPartState saved;
+    saved.authoredIds = authoredIds_;
+    saved.claimedNames = claimedNames_;
+    saved.givenNames = givenNames_;
+    saved.occurrences = occurrences_;
+    saved.keyScopeSize = keyScope_.size();
+    saved.usePathSize = usePath_.size();
+    // The use's arguments replace this part's lets; a use nested inside the
+    // body has arguments of its own and must not see or clobber them
+    // (reference withPart keeps `overrides` per call).
+    saved.overrides = partOverrides_;
+    partOverrides_.clear();
+    const QJsonObject kwargs = use.value(QStringLiteral("kwargs")).toObject();
+    for (const QString& name : kwargs.keys()) {
+        if (name.startsWith(QLatin1Char('_'))) continue;
+        const QJsonValue resolved = substitute(kwargs.value(name));
+        if (!resolved.isUndefined()) partOverrides_.insert(name, resolved);
+    }
+    for (const QJsonValue& itemVal : decl.value(QStringLiteral("body")).toArray()) {
+        const QJsonObject item = itemVal.toObject();
+        if (item.value(QStringLiteral("type")).toString() != NodeKind::VarAssign) continue;
+        const QString name = item.value(QStringLiteral("name")).toString();
+        if (!saved.shadowed.contains(name)) {
+            saved.shadowed.insert(name, symbols_.contains(name) ? symbols_.value(name)
+                                                                 : QJsonValue(QJsonValue::Undefined));
+        }
+    }
+    partStates_.append(saved);
+
+    authoredIds_ = authoredIdsIn(decl.value(QStringLiteral("body")));
+    claimedNames_.clear();
+    givenNames_.clear();
+    occurrences_.clear();
+    keyScope_.append(useKey);
+    usePath_.append(qMakePair(useKey.mid(QStringLiteral("use@").size()),
+                              !use.value(QStringLiteral("kwargs")).toObject().value(QStringLiteral("_id")).isUndefined()));
+    partStack_.append(decl.value(QStringLiteral("name")).toString());
+}
+
+void Validator::declarePartLet(const QJsonObject& item, const QJsonObject& use) {
+    bindVar(item);
+    const QString name = item.value(QStringLiteral("name")).toString();
+    if (partOverrides_.contains(name)) {
+        // The use's argument takes the let's place; its elements draw under
+        // the replaced let's key and are not counted in the body
+        // (reference withPart: recordLetCalls + symbols.set).
+        recordLetElements(use.value(QStringLiteral("kwargs")).toObject().value(name));
+        symbols_.insert(name, partOverrides_.value(name));
+    }
+}
+
+void Validator::leavePart() {
+    if (partStates_.isEmpty()) return;
+    const SavedPartState saved = partStates_.takeLast();
+    partStack_.removeLast();
+    usePath_.resize(saved.usePathSize);
+    keyScope_.resize(saved.keyScopeSize);
+    authoredIds_ = saved.authoredIds;
+    claimedNames_ = saved.claimedNames;
+    givenNames_ = saved.givenNames;
+    occurrences_ = saved.occurrences;
+    for (auto it = saved.shadowed.constBegin(); it != saved.shadowed.constEnd(); ++it) {
+        if (it.value().isUndefined()) symbols_.remove(it.key());
+        else symbols_.insert(it.key(), it.value());
+    }
+    partOverrides_ = saved.overrides;
+}
+
+void Validator::applyIdScope(QJsonObject& step) {
+    QJsonObject args = step.value(QStringLiteral("args")).toObject();
+    if (!args.contains(QStringLiteral("_idScope"))) return;
+    const QString scope = args.value(QStringLiteral("_idScope")).toString();
+    args.remove(QStringLiteral("_idScope"));
+    step.insert(QStringLiteral("args"), args);
+    if (!scope.isEmpty()) step.insert(QStringLiteral("idScope"), scope);
+}
+
 void Validator::nameElement(QJsonObject& step, const QJsonObject& original, const QJsonObject& call) {
     const QString written = original.value(QStringLiteral("name")).toString();
     if (letCalls_.contains(sourcePosition(original)) || nodeType(symbols_.value(written)) == NodeKind::Call) return;
     const QString name = call.value(QStringLiteral("name")).toString();
-    const QString occurrence = name + QLatin1Char('_') + QString::number(++occurrences_[name]);
-    const QString id = literalElementId(call.value(QStringLiteral("kwargs")).toObject().value(QStringLiteral("_id")));
-    QString key = occurrence;
-    if (!id.isEmpty() && !claimedNames_.contains(id)) {
-        claimedNames_.insert(id);
-        key = id;
-    } else {
-        while (authoredIds_.contains(key) || givenNames_.contains(key)) key += QLatin1Char('\'');
-        givenNames_.insert(key);
-        if (key != occurrence) {
-            pushDiag(QStringLiteral("S014"), original,
-                     QStringLiteral("'%1' is another element's _id:, so this element draws as '%2'").arg(occurrence, key));
+    const QString occurrence = nextOccurrence(name);
+    const QJsonValue idNode = call.value(QStringLiteral("kwargs")).toObject().value(QStringLiteral("_id"));
+    const QString key = keyNameFor(occurrence, idNode, original);
+    if (!idNode.isUndefined()) {
+        for (const auto& u : usePath_) {
+            if (!u.second) {
+                pushDiag(QStringLiteral("S001"), original,
+                         QStringLiteral("an _id: inside a part needs an _id: on every use of that part"));
+                break;
+            }
         }
     }
     step.insert(QStringLiteral("occurrence"), occurrence);
     step.insert(QStringLiteral("keyName"), key);
+    // In a part body, an element's step also carries its use path, for a host
+    // that names it (reference validator.js: step.usePath).
+    if (!usePath_.isEmpty()) {
+        QJsonArray path;
+        for (const auto& u : usePath_) path.append(u.first);
+        step.insert(QStringLiteral("usePath"), path);
+    }
 }
 
 bool Validator::recordElementId(const QJsonValue& id, const QJsonValue& element, QJsonObject& args) {
@@ -728,11 +1000,18 @@ bool Validator::recordElementId(const QJsonValue& id, const QJsonValue& element,
         }
         usedLetIds_.insert(position);
     }
-    if (seenElementIds_.contains(idStr)) {
+    // The naming scope travels with the args until the step exists
+    // (applyIdScope), mirroring the reference's per-args element record.
+    args.insert(QStringLiteral("_idScope"), idScope());
+    // Duplicates are settled per naming scope: ids inside a part body are a
+    // namespace of their own for each use of the part (reference
+    // settleElementIds groups by `${scope}\u0000${id}`).
+    const QString key = idScope() + QStringLiteral("\u0000") + idStr;
+    if (seenElementIds_.contains(key)) {
         duplicateIds_.append(qMakePair(idStr, at));
         return true;
     }
-    seenElementIds_.insert(idStr);
+    seenElementIds_.insert(key);
     return false;
 }
 
@@ -1215,6 +1494,48 @@ QJsonValue Validator::compileStmt(const QJsonObject& stmt) {
         }
         return node;
     }
+    // A statement that is a single use() with no write() expands the part at
+    // its place in the program; the part's statements become the branches of
+    // a Branch plan (reference compileStmt's Use branch).
+    const QJsonArray useChain = stmt.value(QStringLiteral("chain")).toArray();
+    if (useChain.size() == 1 && nodeType(useChain.first()) == NodeKind::Use
+        && (stmt.value(QStringLiteral("write")).isNull() || stmt.value(QStringLiteral("write")).isUndefined())
+        && (stmt.value(QStringLiteral("write3d")).isNull() || stmt.value(QStringLiteral("write3d")).isUndefined())) {
+        const QJsonObject use = useChain.first().toObject();
+        const QString useKey = QStringLiteral("use@") + useKeyName(use);
+        const QJsonObject decl = resolvePartTarget(use, useKey);
+        QJsonArray body;
+        if (!decl.isEmpty()) {
+            enterPart(decl, use, useKey);
+            for (const QJsonValue& itemVal : decl.value(QStringLiteral("body")).toArray()) {
+                const QJsonObject item = itemVal.toObject();
+                const QString itemType = item.value(QStringLiteral("type")).toString();
+                if (itemType == NodeKind::VarAssign) {
+                    declarePartLet(item, use);
+                } else if (itemType == NodeKind::IfStmt
+                           || !item.value(QStringLiteral("write")).isNull()
+                           || !item.value(QStringLiteral("write3d")).isNull()) {
+                    const QJsonValue compiled = compileStmt(item);
+                    if (!compiled.isUndefined()) body.append(compiled);
+                } else {
+                    pushDiag(QStringLiteral("S005"), use,
+                             QStringLiteral("part '%1' continues a chain; use it in a chain")
+                                 .arg(decl.value(QStringLiteral("name")).toString()));
+                }
+            }
+            leavePart();
+        }
+        QJsonObject branch;
+        branch.insert(QStringLiteral("type"), QStringLiteral("Branch"));
+        QJsonObject condNode;
+        condNode.insert(QStringLiteral("type"), NodeKind::Boolean);
+        condNode.insert(QStringLiteral("value"), true);
+        branch.insert(QStringLiteral("cond"), evalCondition(condNode));
+        branch.insert(QStringLiteral("then"), body);
+        branch.insert(QStringLiteral("elif"), QJsonArray());
+        branch.insert(QStringLiteral("else"), QJsonArray());
+        return branch;
+    }
     // Any other statement goes to compileChainStatement. Only a block can
     // hold a statement with no chain (`let` inside if/elif/else); the
     // reference then reads `stmt.chain[0]` and raises this TypeError.
@@ -1297,6 +1618,34 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
         const QJsonObject original = originalVal.toObject();
         const QString ot = original.value(QStringLiteral("type")).toString();
 
+        // use(part): expand the part's body where the use stands. The use
+        // itself produces no step (reference processChain's Use branch).
+        if (ot == NodeKind::Use) {
+            const QString useKey = QStringLiteral("use@") + useKeyName(original);
+            const QJsonObject decl = resolvePartTarget(original, useKey);
+            if (decl.isEmpty()) continue;
+            enterPart(decl, original, useKey);
+            for (const QJsonValue& itemVal : decl.value(QStringLiteral("body")).toArray()) {
+                const QJsonObject item = itemVal.toObject();
+                const QString itemType = item.value(QStringLiteral("type")).toString();
+                if (itemType == NodeKind::VarAssign) {
+                    declarePartLet(item, original);
+                } else if (itemType == NodeKind::ChainTail
+                           || (item.value(QStringLiteral("chain")).isArray()
+                               && item.value(QStringLiteral("write")).isNull()
+                               && item.value(QStringLiteral("write3d")).isNull())) {
+                    current = processChain(chain, item.value(QStringLiteral("chain")).toArray(), current,
+                                           allowStarterless, writeName);
+                } else {
+                    pushDiag(QStringLiteral("S005"), original,
+                             QStringLiteral("part '%1' holds whole chains; use it as a statement, not in a chain")
+                                 .arg(decl.value(QStringLiteral("name")).toString()));
+                }
+            }
+            leavePart();
+            continue;
+        }
+
         // read() builtin -- a STARTER node; illegal to chain inline.
         if (ot == NodeKind::Read) {
             if (current != -1) {
@@ -1320,6 +1669,7 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
                 step.insert(QStringLiteral("idDuplicate"), true);
             }
             step.insert(QStringLiteral("args"), stepArgs);
+            applyIdScope(step);
             step.insert(QStringLiteral("from"), QJsonValue(QJsonValue::Null));
             step.insert(QStringLiteral("temp"), idx);
             step.insert(QStringLiteral("builtin"), true);
@@ -1357,6 +1707,7 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
                 step.insert(QStringLiteral("idDuplicate"), true);
             }
             step.insert(QStringLiteral("args"), stepArgs);
+            applyIdScope(step);
             step.insert(QStringLiteral("from"), QJsonValue(QJsonValue::Null));
             step.insert(QStringLiteral("temp"), idx);
             step.insert(QStringLiteral("builtin"), true);
@@ -1388,6 +1739,7 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
                 step.insert(QStringLiteral("idDuplicate"), true);
             }
             step.insert(QStringLiteral("args"), stepArgs);
+            applyIdScope(step);
             step.insert(QStringLiteral("from"), current);
             step.insert(QStringLiteral("temp"), idx);
             step.insert(QStringLiteral("builtin"), true);
@@ -1421,6 +1773,7 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
                 step.insert(QStringLiteral("idDuplicate"), true);
             }
             step.insert(QStringLiteral("args"), stepArgs);
+            applyIdScope(step);
             step.insert(QStringLiteral("from"), current);
             step.insert(QStringLiteral("temp"), idx);
             step.insert(QStringLiteral("builtin"), true);
@@ -1592,7 +1945,12 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
         // parameter inherits depends on where the element sits, not on the
         // order of the draws around it (reference: joinKey(elementKey, ...)).
         const QString keyName = step.value(QStringLiteral("keyName")).toString();
-        const QString elementKey = keyName.isEmpty() ? QString() : opName + QLatin1Char('@') + keyName;
+        QString elementKey = keyName.isEmpty() ? QString() : opName + QLatin1Char('@') + keyName;
+        // Inside a part, the use key scopes each element's draws (reference
+        // joinKey(...keyScope, elementKey)).
+        if (!elementKey.isEmpty() && !keyScope_.isEmpty()) {
+            elementKey = keyScope_.join(QLatin1Char('/')) + QLatin1Char('/') + elementKey;
+        }
         QJsonObject args;
         QJsonObject inheritedSeeds;
         authoredSeedsOut_.clear();
@@ -1601,6 +1959,7 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
 
         const int idx = tempIndex_++;
         step.insert(QStringLiteral("args"), args);
+        applyIdScope(step);
         if (!inheritedSeeds.isEmpty()) step.insert(QStringLiteral("inheritedSeeds"), inheritedSeeds);
         if (!authoredSeedsOut_.isEmpty()) {
             QJsonArray authoredSeeds;
@@ -2797,9 +3156,13 @@ QJsonObject Validator::run(const QJsonObject& ast) {
     topLevelVars_ = ast.value(QStringLiteral("vars")).toArray();
     nextVar_ = 0;
     pendingLets_.clear();
+    // Parts are collected before any statement compiles, so a use knows every
+    // declared part (reference collectPartDecls loop).
+    collectPartDecls(ast.value(QStringLiteral("parts")));
     const QJsonArray statements = ast.value(QStringLiteral("plans")).toArray();
     QJsonArray plans;
     for (int index = 0; index < statements.size(); ++index) {
+        statementIndex_ = index;
         declareVarsBefore(index);
         const QJsonValue compiled = compileStmt(statements.at(index).toObject());
         if (!compiled.isUndefined()) plans.append(compiled);
@@ -2826,6 +3189,12 @@ QJsonObject Validator::run(const QJsonObject& ast) {
     }
     if (!shadersVersion_.isEmpty()) {
         result.insert(QStringLiteral("shaders"), shadersVersion_);
+    }
+    // The program's part declarations travel with the compiled result, as the
+    // parser nodes they are (reference validator.js: `if (ast.parts)
+    // result.parts = ast.parts`).
+    if (ast.contains(QStringLiteral("parts"))) {
+        result.insert(QStringLiteral("parts"), ast.value(QStringLiteral("parts")));
     }
     if (ast.contains(QStringLiteral("trailingComments"))) {
         result.insert(QStringLiteral("trailingComments"), ast.value(QStringLiteral("trailingComments")));

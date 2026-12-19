@@ -1,4 +1,5 @@
 #include "host_inputs.h"
+#include "media_ids.h"
 
 #include "compiler/dsl_compiler.h"
 #include "compiler/effect_registry.h"
@@ -125,8 +126,10 @@ void note(const QString& text) {
 // the step's imageSize to the uploaded size.
 void supplyMedia(nm::Backend& backend, nm::Graph& graph, const nm::EffectRegistry& registry,
                  const QString& path) {
-    static const QRegularExpression mediaId(
-        QStringLiteral("^(?:imageTex_step_(\\d+)|id_(?:[A-Za-z][A-Za-z0-9_]*/)*[A-Za-z][A-Za-z0-9_]*@[A-Za-z0-9_./]+_imageTex)$"));
+    // Media texture ids: `imageTex_step_<N>`, or an element-keyed
+    // `id_<identity>@<op>_imageTex` (media_ids.h keeps the identity pattern
+    // identical to the reference's ELEMENT_IDENTITY, prime marks included).
+    const QRegularExpression& mediaId = nm::mediaTextureIdPattern();
     QImage image;
     QStringList seen;
     for (const nm::Pass& pass : graph.passes) {

@@ -5,6 +5,7 @@
 // CMakeLists.txt).
 
 #include "host_inputs.h"
+#include "media_ids.h"
 
 #include "../noisemaker/compiler/dsl_compiler.h"
 #include "../noisemaker/compiler/effect_registry.h"
@@ -288,6 +289,38 @@ void testRenderedInputs(nm::EffectRegistry& registry) {
     check(litPixels > 0, "a held MIDI note lights roll's channel 1 lane at the left edge");
 }
 
+// The kit binds an uploaded image to exactly the media() ids the expander
+// emits: the positional `imageTex_step_<N>` form, and the element-keyed
+// `id_<identity>@<op>_imageTex` form for plain, scoped (inside a part's use),
+// primed (S014 collision) and scoped-and-primed identities.
+void testMediaTextureIds() {
+    const QRegularExpression& pattern = nm::mediaTextureIdPattern();
+    struct Case { const char* id; bool matches; int step; };
+    const Case cases[] = {
+        {"imageTex_step_0", true, 0},
+        {"imageTex_step_12", true, 12},
+        {"id_photo@synth.media_imageTex", true, -1},
+        {"id_use_2/photo@synth.media_imageTex", true, -1},
+        {"id_photo'@synth.media_imageTex", true, -1},
+        {"id_use_2'/photo@synth.media_imageTex", true, -1},
+        {"id_use_2'/photo'@synth.media_imageTex", true, -1},
+        {"imageTex_step_", false, -1},
+        {"imageTex_step_1x", false, -1},
+        {"id_photo@synth.media_otherTex", false, -1},
+        {"id_/photo@synth.media_imageTex", false, -1},
+        {"id_photo/@synth.media_imageTex", false, -1},
+        {"xid_photo@synth.media_imageTex", false, -1},
+    };
+    for (const Case& c : cases) {
+        const QRegularExpressionMatch match = pattern.match(QString::fromLatin1(c.id));
+        check(match.hasMatch() == c.matches,
+              c.matches ? "media id binds an emitted texture id" : "media id refuses a non-media id");
+        if (c.matches && c.step >= 0) {
+            check(match.captured(1).toInt() == c.step, "media id reports the imageTex_step_<N> index");
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -296,6 +329,7 @@ int main(int argc, char** argv) {
     nm::EffectRegistry registry;
     registry.loadAll(QStringLiteral("qt/noisemaker"));
 
+    testMediaTextureIds();
     testWav(dir);
     testMidiFile(dir);
     testAudioReplay();

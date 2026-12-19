@@ -1248,6 +1248,54 @@ int main() {
         check(target.toObject().value(QStringLiteral("loc")).toObject().value(QStringLiteral("col")).toInt() == 34,
               "a numeric write id points at its expression");
     }
+    // ==================================================================
+    // part / use
+    // ==================================================================
+    {
+        const QJsonObject prog = parseSrc(QStringLiteral(
+            "search synth, mixer\n"
+            "part p {\n"
+            "  .blendMode(blendTex: media(_id: \"photo\"))\n"
+            "}\n"
+            "noise().use(p, _id: \"use_2\").write(o0)\n"
+            "render(o0)\n"));
+        const QJsonArray parts = prog.value(QStringLiteral("parts")).toArray();
+        check(parts.size() == 1, "part declaration is kept on program.parts");
+        const QJsonObject decl = parts.at(0).toObject();
+        check(decl.value(QStringLiteral("type")).toString() == nm::NodeKind::PartDecl, "part node type");
+        check(decl.value(QStringLiteral("name")).toString() == QStringLiteral("p"), "part name");
+        check(decl.value(QStringLiteral("loc")).toObject().value(QStringLiteral("line")).toInt() == 2,
+              "part loc points at the 'part' keyword");
+        const QJsonArray body = decl.value(QStringLiteral("body")).toArray();
+        check(body.size() == 1, "part body has one chain tail");
+        check(body.at(0).toObject().value(QStringLiteral("type")).toString() == nm::NodeKind::ChainTail,
+              "a leading '.' in a part body is a ChainTail");
+        const QJsonArray tail = body.at(0).toObject().value(QStringLiteral("chain")).toArray();
+        check(tail.size() == 1
+                  && tail.at(0).toObject().value(QStringLiteral("name")).toString() == QStringLiteral("blendMode"),
+              "part tail holds the blendMode element");
+
+        const QJsonArray chain = prog.value(QStringLiteral("plans")).toArray().at(0).toObject()
+            .value(QStringLiteral("chain")).toArray();
+        check(chain.size() == 3, "chain is noise + use + write");
+        const QJsonObject use = chain.at(1).toObject();
+        check(use.value(QStringLiteral("type")).toString() == nm::NodeKind::Use, "use() becomes a Use node");
+        check(use.value(QStringLiteral("target")).toObject().value(QStringLiteral("name")).toString()
+                  == QStringLiteral("p"),
+              "Use.target is the part name");
+        check(use.value(QStringLiteral("kwargs")).toObject().value(QStringLiteral("_id")).toObject()
+                  .value(QStringLiteral("value")).toString() == QStringLiteral("use_2"),
+              "Use keeps its by-name _id: argument");
+    }
+    {
+        bool threw = false;
+        try {
+            (void)parseSrc(QStringLiteral("search synth\nnoise().use(p, q).write(o0)\nrender(o0)\n"));
+        } catch (const nm::DslSyntaxError& error) {
+            threw = QString::fromUtf8(error.what()).contains(QStringLiteral("use() takes one part"));
+        }
+        check(threw, "use() with two positional arguments is a P007 parser error");
+    }
     if (g_failures == 0) {
         std::printf("ALL PASS (test_parser)\n");
         return 0;
