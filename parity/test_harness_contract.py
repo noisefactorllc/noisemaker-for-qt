@@ -558,7 +558,7 @@ class HarnessContractTests(unittest.TestCase):
             result = subprocess.run(
                 ["node", str(root / "scripts" / "test")], cwd=root,
                 env={**base_env, "TMP": str(system_temp), "TEMP": str(system_temp),
-                     "NM_CHANGED_FILES": "qt/tests/test_validator.cpp", "GIT_ALLOW_PROTOCOL": "file"},
+                     "NM_CHANGED_FILES": "docs/readme.md", "GIT_ALLOW_PROTOCOL": "file"},
                 capture_output=True, text=True,
             )
             output = result.stdout + result.stderr
@@ -605,11 +605,12 @@ class HarnessContractTests(unittest.TestCase):
         self.assertNotIn("FAIL: node parity/check_definitions.mjs", output)
         self.assertNotIn("FAIL: node parity/check_effects_ui.mjs", output)
 
-        # A C++ test path exercises no parity component: nothing runs, exit 0.
+        # A C++ test path selects the ctest layer; this scratch port has no qt/
+        # tree, so the run cannot verify the change and fails.
         result = run_test(NM_CHANGED_FILES="qt/tests/test_validator.cpp")
         output = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 0, output)
-        self.assertIn("no parity suite component exercises the changed paths", output)
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn("scripts/test: C++ layer cannot run: this checkout has no qt/ source tree", output)
         self.assertNotIn("FAIL: node", output)
 
         # A change to the entrypoint itself selects every component: the run
@@ -622,6 +623,80 @@ class HarnessContractTests(unittest.TestCase):
         result = run_test()
         output = result.stdout + result.stderr
         self.assertIn("FAIL: node parity/check_definitions.mjs", output)
+
+    def test_scripts_test_runs_the_ctest_layer_for_changed_qt_paths(self):
+        # A changed qt/ path selects the ctest layer. The scratch port carries a
+        # stub CMake project so the build and ctest steps run without Qt: one
+        # test target for a changed qt/tests/test_*.cpp, the whole suite for any
+        # other qt/ path.
+        root = self.tmp / "port"
+        (root / "scripts").mkdir(parents=True)
+        (root / "qt" / "tests").mkdir(parents=True)
+        reference = self.tmp / "reference"
+        pin, _ = self._reference_with_two_commits(reference)
+        script = (REPO / "scripts" / "test").read_text()
+        pinned = "\n".join(f"const PIN = '{pin}'" if line.startswith("const PIN = '") else line
+                           for line in script.splitlines()) + "\n"
+        pinned = pinned.replace("https://github.com/noisefactorllc/noisemaker.git", reference.as_uri())
+        (root / "scripts" / "test").write_text(pinned)
+        (root / "qt" / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.16)\n"
+            "project(stub CXX)\n"
+            "enable_testing()\n"
+            "option(NM_QT_BUILD_QUICK \"quick\" OFF)\n"
+            "add_executable(test_stub stub.cpp)\n"
+            "add_test(NAME test_stub COMMAND test_stub)\n"
+            "add_executable(test_other other.cpp)\n"
+            "add_test(NAME test_other COMMAND test_other)\n"
+            "if(NM_QT_BUILD_QUICK)\n"
+            "    add_executable(test_quick other.cpp)\n"
+            "    add_test(NAME test_quick_item COMMAND test_quick)\n"
+            "endif()\n"
+        )
+        for name in ("stub", "other"):
+            (root / "qt" / f"{name}.cpp").write_text("int main() { return 0; }\n")
+            (root / "qt" / "tests" / f"test_{name}.cpp").write_text("// placeholder\n")
+        default = self.tmp / f"noisemaker-reference-{pin[:12]}"
+        subprocess.run(["git", "clone", "--no-hardlinks", "-q", str(reference), str(default)], check=True)
+        base_env = {k: v for k, v in os.environ.items()
+                    if not k.startswith("NM_") and not k.startswith("CMAKE_")}
+
+        def run_test(**env):
+            return subprocess.run(["node", str(root / "scripts" / "test")],
+                                  env={**base_env, "TMPDIR": str(self.tmp), "GIT_ALLOW_PROTOCOL": "file", **env},
+                                  capture_output=True, text=True)
+
+        # One changed test file runs that one ctest test and leaves the other one out.
+        result = run_test(NM_CHANGED_FILES="qt/tests/test_stub.cpp", NM_QT_BUILD_DIR=str(self.tmp / "b1"))
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("1/1 Test #1: test_stub", output)
+        self.assertIn("100% tests passed, 0 tests failed out of 1", output)
+        self.assertNotIn("test_other", output)
+
+        # Any other changed qt/ path runs the whole suite, both tests.
+        result = run_test(NM_CHANGED_FILES="qt/noisemaker/runtime/audio_state.cpp", NM_QT_BUILD_DIR=str(self.tmp / "b2"))
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("test_stub", output)
+        self.assertIn("test_other", output)
+        self.assertIn("test_quick_item", output)
+        self.assertIn("100% tests passed, 0 tests failed out of 3", output)
+
+        # A path outside qt/ leaves the C++ layer out entirely.
+        result = run_test(NM_CHANGED_FILES="docs/readme.md", NM_QT_BUILD_DIR=str(self.tmp / "b4"))
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("no parity suite component exercises the changed paths", output)
+        self.assertNotIn("Test project", output)
+        self.assertFalse((self.tmp / "b4").exists(), output)
+
+        # A failed configure fails the run instead of reporting success.
+        (root / "qt" / "CMakeLists.txt").write_text("this is not cmake\n")
+        result = run_test(NM_CHANGED_FILES="qt/tests/test_stub.cpp", NM_QT_BUILD_DIR=str(self.tmp / "b3"))
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn("scripts/test: C++ layer cannot run: cmake could not configure qt/", output)
 
     def test_fixture_coverage_rejects_a_reference_checkout_that_is_not_at_the_commit(self):
         reference = self.tmp / "reference"

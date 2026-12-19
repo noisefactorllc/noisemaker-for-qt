@@ -11,9 +11,10 @@
 // The reference checkout must be at PIN: a checkout whose HEAD is another
 // commit (NM_REFERENCE_ROOT, NM_TEST_REFERENCE or the default cache) stops the
 // run before any gate, and the error names HEAD and PIN.
-// The C++/ctest layer needs a Qt + GL 4.1 toolchain and is not attempted
-// here. The parity unit suites run with python3 -m unittest, so no pip
-// install is required; the run prints the test count.
+// A changed qt/ path also runs the C++/ctest layer, which needs a Qt 6
+// toolchain: NM_QT_PREFIX or CMAKE_PREFIX_PATH names one and NM_QT_BUILD_DIR
+// names the build directory. The parity unit suites run with python3 -m
+// unittest, so no pip install is required; the run prints the test count.
 // Exits nonzero on any failure.
 
 import { spawnSync } from 'node:child_process'
@@ -91,7 +92,44 @@ const runDefinitions = entrypointChanged || effectsChanged || parityChanged
 const runEffectsUi = entrypointChanged || effectsUiChanged || effectsChanged || parityChanged
 const runCoverage = runShaders || runEffectsUi
 const runUnits = entrypointChanged || parityChanged || effectsChanged || shadersChanged || compilerChanged
-if (!runShaders && !runDefinitions && !runEffectsUi && !runCoverage && !runUnits) {
+const cppChanged = selectFor(/^qt\//)
+const runCppSelection = changedFiles.length > 0 && cppChanged
+function cppFail(message) {
+    console.error(`scripts/test: ${message}`)
+    process.exit(1)
+}
+
+function runCpp() {
+    if (!existsSync(join(ROOT, 'qt', 'CMakeLists.txt'))) cppFail('C++ layer cannot run: this checkout has no qt/ source tree')
+    const prefix = process.env.NM_QT_PREFIX || process.env.CMAKE_PREFIX_PATH || ''
+    const buildDir = process.env.NM_QT_BUILD_DIR || join(process.env.TMPDIR || tmpdir(), 'noisemaker-qt-build')
+    const configure = quick => {
+        const args = ['-S', 'qt', '-B', buildDir, '-DCMAKE_BUILD_TYPE=Release',
+            `-DNM_QT_BUILD_QUICK=${quick ? 'ON' : 'OFF'}`, '-DNM_QT_BUILD_TOOLS=ON', '-DNM_QT_BUILD_TESTS=ON']
+        if (prefix) args.push(`-DCMAKE_PREFIX_PATH=${prefix}`)
+        return spawnSync('cmake', args, { stdio: 'inherit', cwd: ROOT }).status
+    }
+    if (configure(true) !== 0) {
+        console.log('scripts/test: Qt Quick item unavailable on this host; the C++ layer builds without NM_QT_BUILD_QUICK')
+        if (configure(false) !== 0) cppFail('C++ layer cannot run: cmake could not configure qt/ (set NM_QT_PREFIX or CMAKE_PREFIX_PATH to a Qt 6 toolchain)')
+    }
+    const qtPaths = changedFiles.filter(f => /^qt\//.test(f))
+    const testPaths = qtPaths.filter(f => /^qt\/tests\/test_[^/]+\.cpp$/.test(f))
+    const targets = testPaths.length > 0 && testPaths.length === qtPaths.length
+        ? testPaths.map(f => f.replace(/^qt\/tests\//, '').replace(/\.cpp$/, ''))
+        : null
+    const build = ['--build', buildDir, '--config', 'Release', '--parallel']
+    if (targets) build.push('--target', ...targets)
+    run('cmake', build)
+    const ctest = ['--test-dir', buildDir, '--config', 'Release', '--output-on-failure']
+    if (targets) ctest.push('-R', `^(${targets.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})$`)
+    const xvfb = process.platform === 'linux' && spawnSync('sh', ['-c', 'command -v xvfb-run']).status === 0
+    if (xvfb) run('xvfb-run', ['-a', '-s', '-screen 0 1280x1024x24', 'ctest', ...ctest])
+    else if (process.platform === 'linux' && !process.env.DISPLAY) cppFail('C++ layer cannot run: a Linux host needs xvfb-run or DISPLAY for the render tests')
+    else run('ctest', ctest)
+}
+
+if (!runShaders && !runDefinitions && !runEffectsUi && !runCoverage && !runUnits && !cppChanged) {
     console.log('scripts/test: no parity suite component exercises the changed paths')
 } else {
 for (const gate of [
@@ -106,5 +144,6 @@ for (const gate of [
 }
 if (runCoverage) run('node', ['tools/fixture-coverage.mjs', '--check', '--reference-commit', PIN], { env })
 if (runUnits) run('python3', ['-m', 'unittest', '-v', 'parity.test_artistic_matrix', 'parity.test_harness_contract'])
+if (runCppSelection) runCpp()
 console.log('scripts/test: selected parity checks passed')
 }
