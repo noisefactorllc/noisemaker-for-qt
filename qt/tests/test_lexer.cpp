@@ -115,6 +115,30 @@ int main() {
         check(isTok(at(otherToks, 4), nm::TokenType::VEL_REF, QStringLiteral("vel99"), 1, 23), "vel99 -> VEL_REF");
         check(isTok(at(otherToks, 5), nm::TokenType::RGBA_REF, QStringLiteral("rgba99"), 1, 29), "rgba99 -> RGBA_REF");
         check(isTok(at(otherToks, 6), nm::TokenType::MESH_REF, QStringLiteral("mesh99"), 1, 36), "mesh99 -> MESH_REF");
+
+        // A letter or underscore after the digits makes the whole run one
+        // identifier: `o8_val` is not an out-of-range output reference, and
+        // `s2d` / `mesh0_rot` are not references plus tails.
+        const QJsonArray prefixedToks = nm::lex(QStringLiteral(
+            "o0_mix s1_scale s2d vol1_thresh geo0_scale xyz0_pos vel0_damp rgba0_tint mesh0_rot o8_val"));
+        const struct { QString type; const char* lexeme; int col; } prefixed[] = {
+            {nm::TokenType::IDENT, "o0_mix", 1},
+            {nm::TokenType::IDENT, "s1_scale", 8},
+            {nm::TokenType::IDENT, "s2d", 17},
+            {nm::TokenType::IDENT, "vol1_thresh", 21},
+            {nm::TokenType::IDENT, "geo0_scale", 33},
+            {nm::TokenType::IDENT, "xyz0_pos", 44},
+            {nm::TokenType::IDENT, "vel0_damp", 53},
+            {nm::TokenType::IDENT, "rgba0_tint", 63},
+            {nm::TokenType::IDENT, "mesh0_rot", 74},
+            {nm::TokenType::IDENT, "o8_val", 84},
+        };
+        check(prefixedToks.size() == 11, "prefixed identifiers -> 10 tokens + EOF");
+        for (int i = 0; i < 10 && i + 1 < prefixedToks.size(); ++i) {
+            const QByteArray label = QByteArray("identifier boundary: ") + prefixed[i].lexeme + " -> IDENT";
+            check(isTok(at(prefixedToks, i), prefixed[i].type, QString::fromUtf8(prefixed[i].lexeme), 1, prefixed[i].col),
+                  label.constData());
+        }
     }
 
     // --- vol BEFORE vel (3rd-char disambiguation) + geo/xyz/rgba/mesh ----

@@ -315,6 +315,12 @@ QString funcSnippet(const QString& src) { return src.isEmpty() ? QStringLiteral(
 
 QString nodeType(const QJsonValue& node) { return node.isObject() ? node.toObject().value(QStringLiteral("type")).toString() : QString(); }
 
+// Reference `Number.isFinite(value)` on a parsed Number node's `value`: a JSON
+// number that is not NaN or an infinity.
+bool isFiniteNumber(const QJsonValue& value) {
+    return value.isDouble() && std::isfinite(value.toDouble());
+}
+
 // ---------------------------------------------------------------- Validator
 
 class Validator {
@@ -397,6 +403,8 @@ private:
                                        QJsonObject& args, const QString& argKey);
     void resolveColorArg(const ParamDef& def, const QJsonValue& node, const QJsonObject& call, QJsonObject& args,
                           const QString& argKey);
+    void resolveVec2Arg(const ParamDef& def, const QJsonValue& node, const QJsonObject& call, QJsonObject& args,
+                         const QString& argKey);
     void resolveVecArg(const ParamDef& def, const QJsonValue& node, const QJsonObject& call, QJsonObject& args,
                         const QString& argKey, int n);
     void resolveBooleanArg(const ParamDef& def, const QJsonValue& node, const QJsonObject& call, QJsonObject& args,
@@ -1553,15 +1561,31 @@ QJsonValue Validator::resolveArgs(QJsonArray& chain, const OpSpec& spec, const Q
         // array literal -- additive numeric input form.
         if (nodeType(node) == NodeKind::ArrayLiteral) {
             QJsonArray value;
+            bool nonFinite = false;
             for (const QJsonValue& el : node.toObject().value(QStringLiteral("elements")).toArray()) {
                 if (nodeType(el) == NodeKind::Number) {
-                    value.append(el.toObject().value(QStringLiteral("value")));
+                    const QJsonValue num = el.toObject().value(QStringLiteral("value"));
+                    if (!isFiniteNumber(num)) {
+                        pushDiag(QStringLiteral("S002"), el,
+                                  QStringLiteral("Argument out of range for '%1' in %2() (got %3, requires a finite number)")
+                                      .arg(def.name, call.value(QStringLiteral("name")).toString(),
+                                           num.isNull() ? QStringLiteral("null") : js::numberToString(num.toDouble())));
+                        nonFinite = true;
+                    } else {
+                        value.append(num);
+                    }
                 } else {
                     pushDiag(QStringLiteral("S002"), el,
                               QStringLiteral("Array element must be a number for '%1' in %2()")
                                   .arg(def.name, call.value(QStringLiteral("name")).toString()));
                     value.append(0);
                 }
+            }
+            if (nonFinite) {
+                // A non-finite element rejects the whole array: the parameter
+                // keeps its default, and no `array` source is recorded.
+                args.insert(argKey, def.defaultValue.isArray() ? QJsonValue(def.defaultValue.toArray()) : def.defaultValue);
+                continue;
             }
             args.insert(argKey, value);
             argSources.insert(argKey, QStringLiteral("array"));
@@ -1576,6 +1600,8 @@ QJsonValue Validator::resolveArgs(QJsonArray& chain, const OpSpec& spec, const Q
             resolveVecColorConstructorArg(def, node, call, args, argKey);
         } else if (ty == QStringLiteral("color")) {
             resolveColorArg(def, node, call, args, argKey);
+        } else if (ty == QStringLiteral("vec2")) {
+            resolveVec2Arg(def, node, call, args, argKey);
         } else if (ty == QStringLiteral("vec3")) {
             resolveVecArg(def, node, call, args, argKey, 3);
         } else if (ty == QStringLiteral("vec4")) {
@@ -1736,34 +1762,41 @@ void Validator::resolveSurfaceArg(QJsonArray& chain, const ParamDef& def, const 
     args.insert(argKey, surf.isUndefined() ? QJsonValue(QJsonValue::Null) : surf);
 }
 
-// 6.2a vec2()/vec3()/vec4() constructor argument (reference 688794ac):
-// vec2(x, y) on a vec2 parameter, and vec3(x, y, z) / vec4(x, y, z, w) on a
-// color parameter, set the written components (the loader registers vec4
-// parameters as `color`; a color constructor preserves the supplied
-// components independently of the parameter's default length). Any other
-// form, including a wrong component count, takes the branches below.
+// 6.2a vec3()/vec4() constructor argument on a color parameter (reference
+// 688794ac, narrowed to the color case): vec3(x, y, z) / vec4(x, y, z, w)
+// set the written components (the loader registers vec4 parameters as
+// `color`; a color constructor preserves the supplied components
+// independently of the parameter's default length). A vec2 parameter takes
+// the dedicated vec2 branch (6.2b). Any other form, including a wrong
+// component count, takes the branches below.
 bool Validator::isVecColorConstructor(const ParamDef& def, const QJsonValue& node) {
     if (nodeType(node) != NodeKind::Call) return false;
+    if (def.type != QStringLiteral("color")) return false;
     const QJsonObject callNode = node.toObject();
     const QString name = callNode.value(QStringLiteral("name")).toString();
+    if (name != QStringLiteral("vec3") && name != QStringLiteral("vec4")) return false;
     const QJsonArray callArgs = callNode.value(QStringLiteral("args")).toArray();
-    if (callArgs.size()
-        != (name == QStringLiteral("vec2") ? 2 : name == QStringLiteral("vec3") ? 3 : 4)) return false;
-    if (def.type == QStringLiteral("vec2")) return name == QStringLiteral("vec2");
-    if (def.type == QStringLiteral("color")) {
-        return !callNode.contains(QStringLiteral("kwargs"))
-                   && (name == QStringLiteral("vec3") || name == QStringLiteral("vec4"));
-    }
-    return false;
+    if (callArgs.size() != (name == QStringLiteral("vec3") ? 3 : 4)) return false;
+    return !callNode.contains(QStringLiteral("kwargs"));
 }
 
 void Validator::resolveVecColorConstructorArg(const ParamDef& def, const QJsonValue& node, const QJsonObject& call,
                                               QJsonObject& args, const QString& argKey) {
     QJsonArray value;
+    bool nonFinite = false;
     const QJsonArray callArgs = node.toObject().value(QStringLiteral("args")).toArray();
     for (const QJsonValue& arg : callArgs) {
         if (nodeType(arg) == NodeKind::Number) {
-            value.append(arg.toObject().value(QStringLiteral("value")));
+            const QJsonValue num = arg.toObject().value(QStringLiteral("value"));
+            if (!isFiniteNumber(num)) {
+                pushDiag(QStringLiteral("S002"), arg,
+                          QStringLiteral("Argument out of range for '%1' in %2() (got %3, requires a finite number)")
+                              .arg(def.name, call.value(QStringLiteral("name")).toString(),
+                                   num.isNull() ? QStringLiteral("null") : js::numberToString(num.toDouble())));
+                nonFinite = true;
+                continue;
+            }
+            value.append(num);
         } else {
             pushDiag(QStringLiteral("S002"), arg,
                       QStringLiteral("Argument out of range for '%1' in %2()")
@@ -1771,7 +1804,72 @@ void Validator::resolveVecColorConstructorArg(const ParamDef& def, const QJsonVa
             value.append(0);
         }
     }
+    if (nonFinite) {
+        args.insert(argKey, def.defaultValue.isArray() ? QJsonValue(def.defaultValue.toArray()) : def.defaultValue);
+        return;
+    }
     args.insert(argKey, value);
+}
+
+// 6.2b vec2 (reference c1da97dd4): vec2(x, y) writes both components; a
+// non-finite component, a wrong form, or a string literal keeps the
+// parameter's default (a copy of it, never the shared array).
+void Validator::resolveVec2Arg(const ParamDef& def, const QJsonValue& node, const QJsonObject& call,
+                               QJsonObject& args, const QString& argKey) {
+    auto defaultPair = [&]() -> QJsonValue {
+        if (def.defaultValue.isArray()) return QJsonValue(def.defaultValue.toArray());
+        QJsonArray pair;
+        pair.append(0.0);
+        pair.append(0.0);
+        return pair;
+    };
+    if (nodeType(node) == NodeKind::String) {
+        pushDiag(QStringLiteral("S001"), node, QStringLiteral("String literal not allowed for vec2 parameter '%1'").arg(def.name));
+        args.insert(argKey, defaultPair());
+        return;
+    }
+    const QJsonObject callNode = node.toObject();
+    if (nodeType(node) == NodeKind::Call && callNode.value(QStringLiteral("name")).toString() == QStringLiteral("vec2")
+        && !callNode.contains(QStringLiteral("kwargs"))
+        && callNode.value(QStringLiteral("args")).toArray().size() == 2) {
+        QJsonArray value;
+        bool hasNonFinite = false;
+        for (const QJsonValue& arg : callNode.value(QStringLiteral("args")).toArray()) {
+            if (nodeType(arg) == NodeKind::Number) {
+                const QJsonValue num = arg.toObject().value(QStringLiteral("value"));
+                if (!isFiniteNumber(num)) {
+                    pushDiag(QStringLiteral("S002"), arg,
+                              QStringLiteral("Argument out of range for '%1' in %2() (got %3, requires a finite number)")
+                                  .arg(def.name, call.value(QStringLiteral("name")).toString(),
+                                       num.isNull() ? QStringLiteral("null") : js::numberToString(num.toDouble())));
+                    hasNonFinite = true;
+                } else {
+                    value.append(num);
+                }
+            } else {
+                pushDiag(QStringLiteral("S002"), arg,
+                          QStringLiteral("Argument out of range for '%1' in %2()")
+                              .arg(def.name, call.value(QStringLiteral("name")).toString()));
+                value.append(0);
+            }
+        }
+        args.insert(argKey, hasNonFinite ? defaultPair() : QJsonValue(value));
+        return;
+    }
+    if (nodeType(node) == NodeKind::Ident) {
+        if (!stateValues().contains(node.toObject().value(QStringLiteral("name")).toString())) {
+            pushDiag(QStringLiteral("S003"), node);
+        } else {
+            pushDiag(QStringLiteral("S002"), node,
+                      QStringLiteral("Argument out of range for '%1' in %2()")
+                          .arg(def.name, call.value(QStringLiteral("name")).toString()));
+        }
+    } else if (!node.isUndefined() && !nodeType(node).isEmpty()) {
+        pushDiag(QStringLiteral("S002"), node,
+                  QStringLiteral("Argument out of range for '%1' in %2()")
+                      .arg(def.name, call.value(QStringLiteral("name")).toString()));
+    }
+    args.insert(argKey, defaultPair());
 }
 
 // 6.2 color
@@ -1815,14 +1913,28 @@ void Validator::resolveVecArg(const ParamDef& def, const QJsonValue& node, const
     if (nodeType(node) == NodeKind::Call && node.toObject().value(QStringLiteral("name")).toString() == ctor
         && node.toObject().value(QStringLiteral("args")).toArray().size() == n) {
         QJsonArray value;
+        bool nonFinite = false;
         for (const QJsonValue& a : node.toObject().value(QStringLiteral("args")).toArray()) {
             if (nodeType(a) == NodeKind::Number) {
-                value.append(a.toObject().value(QStringLiteral("value")));
+                const QJsonValue num = a.toObject().value(QStringLiteral("value"));
+                if (!isFiniteNumber(num)) {
+                    pushDiag(QStringLiteral("S002"), a,
+                              QStringLiteral("Argument out of range for '%1' in %2() (got %3, requires a finite number)")
+                                  .arg(def.name, call.value(QStringLiteral("name")).toString(),
+                                       num.isNull() ? QStringLiteral("null") : js::numberToString(num.toDouble())));
+                    nonFinite = true;
+                    continue;
+                }
+                value.append(num);
             } else {
                 pushDiag(QStringLiteral("S002"), a,
                           QStringLiteral("Argument out of range for '%1' in %2()").arg(def.name, call.value(QStringLiteral("name")).toString()));
                 value.append(0);
             }
+        }
+        if (nonFinite) {
+            args.insert(argKey, defaultOrZero());
+            return;
         }
         args.insert(argKey, value);
         return;
@@ -2084,19 +2196,30 @@ void Validator::resolveNumericArg(const ParamDef& def, const QJsonValue& node, c
     }
     if (t == NodeKind::Number || t == NodeKind::Boolean) {
         const QJsonObject n = node.toObject();
-        const bool nullNumber = t == NodeKind::Number && n.value(QStringLiteral("value")).isNull();
-        const double value = (t == NodeKind::Boolean) ? (n.value(QStringLiteral("value")).toBool() ? 1.0 : 0.0)
-                                                        : n.value(QStringLiteral("value")).toDouble();
-        const double clamped = clampValue(value, def.minValue, def.maxValue);
-        if (clamped != value) {
+        const QJsonValue raw = n.value(QStringLiteral("value"));
+        const double value = (t == NodeKind::Boolean) ? (raw.toBool() ? 1.0 : 0.0) : raw.toDouble();
+        // A non-finite number (Infinity, -Infinity, NaN, or a null value the
+        // parser cannot read as a number) is rejected outright and the
+        // parameter keeps a finite value: its default, or the parameter named
+        // by defaultFrom. Clamping a non-finite value would leak it into
+        // step.args.
+        QJsonValue resolved;
+        if (t == NodeKind::Boolean || isFiniteNumber(raw)) {
+            const double clamped = clampValue(value, def.minValue, def.maxValue);
+            if (clamped != value) {
+                pushDiag(QStringLiteral("S002"), node,
+                          QStringLiteral("Argument out of range for '%1' in %2() (got %3, clamped to %4)")
+                              .arg(def.name, call.value(QStringLiteral("name")).toString(),
+                                   js::numberToString(value), js::numberToString(clamped)));
+            }
+            resolved = QJsonValue(clamped);
+        } else {
             pushDiag(QStringLiteral("S002"), node,
-                      QStringLiteral("Argument out of range for '%1' in %2() (got %3, clamped to %4)")
+                      QStringLiteral("Argument out of range for '%1' in %2() (got %3, requires a finite number)")
                           .arg(def.name, call.value(QStringLiteral("name")).toString(),
-                               nullNumber ? QStringLiteral("null") : js::numberToString(value),
-                               js::numberToString(clamped)));
+                               raw.isNull() ? QStringLiteral("null") : js::numberToString(value)));
+            resolved = numericDefault();
         }
-        const QJsonValue resolved = nullNumber && clamped == value
-            ? QJsonValue(QJsonValue::Null) : QJsonValue(clamped);
         if (n.contains(QStringLiteral("_varRef"))) {
             QJsonObject wrapped;
             wrapped.insert(QStringLiteral("_varRef"), n.value(QStringLiteral("_varRef")));

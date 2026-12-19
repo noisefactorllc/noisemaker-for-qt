@@ -1350,7 +1350,13 @@ private:
             const QString uName = uniformVal.isString() ? uniformVal.toString() : gk;
             const QJsonValue indexVal = pass.uniforms.value(uName);
             if (!indexVal.isDouble()) continue;
-            const QJsonObject expanded = expandPaletteVectors(static_cast<int>(indexVal.toDouble()));
+            // Reference palette-expansion.js expandPalette: only an integer
+            // index expands. A fractional index (3.7) or a non-finite one
+            // leaves the pass without palette vectors instead of truncating
+            // to the palette below it.
+            const double index = indexVal.toDouble();
+            if (!std::isfinite(index) || index != std::floor(index)) continue;
+            const QJsonObject expanded = expandPaletteVectors(static_cast<int>(index));
             if (expanded.isEmpty()) continue;
             for (auto it = expanded.constBegin(); it != expanded.constEnd(); ++it) {
                 if (pass.uniforms.contains(it.key())) {

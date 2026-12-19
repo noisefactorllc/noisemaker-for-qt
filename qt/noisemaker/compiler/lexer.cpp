@@ -57,6 +57,13 @@ bool isLetter(QChar c) {
     return (c >= QLatin1Char('a') && c <= QLatin1Char('z')) || (c >= QLatin1Char('A') && c <= QLatin1Char('Z'));
 }
 
+// A character that continues an identifier. A surface reference ends at the
+// last digit only when no letter or underscore follows it, so `mesh0_rot` and
+// `o8_val` lex as one IDENT rather than a reference plus a tail.
+bool isIdentTail(QChar c) {
+    return isLetter(c) || c == QLatin1Char('_');
+}
+
 bool isHexDigit(QChar c) {
     return isDigit(c) || (c >= QLatin1Char('a') && c <= QLatin1Char('f')) || (c >= QLatin1Char('A') && c <= QLatin1Char('F'));
 }
@@ -224,20 +231,22 @@ QJsonArray lex(const QString& src) {
         if ((ch == QLatin1Char('o') || ch == QLatin1Char('s')) && isDigit(at(src, i + 1))) {
             int j = i + 1;
             while (j < n && isDigit(src.at(j))) j++;
-            const QString lexeme = src.mid(i, j - i);
-            const QString tokenType = (ch == QLatin1Char('o')) ? TokenType::OUTPUT_REF : TokenType::SOURCE_REF;
-            const bool isMemberSegment = !tokens.isEmpty() && tokens.last().type == TokenType::DOT;
-            if (tokenType == TokenType::OUTPUT_REF && !isMemberSegment
-                && !(lexeme.length() == 2 && lexeme.at(1) >= QLatin1Char('0') && lexeme.at(1) <= QLatin1Char('7'))) {
-                fail(QStringLiteral("L004"),
-                     QStringLiteral("Output surface reference '%1' is out of range; expected o0-o7 at line %2 col %3")
-                         .arg(lexeme).arg(startLine).arg(startCol),
-                     i, j);
+            if (!isIdentTail(at(src, j))) {
+                const QString lexeme = src.mid(i, j - i);
+                const QString tokenType = (ch == QLatin1Char('o')) ? TokenType::OUTPUT_REF : TokenType::SOURCE_REF;
+                const bool isMemberSegment = !tokens.isEmpty() && tokens.last().type == TokenType::DOT;
+                if (tokenType == TokenType::OUTPUT_REF && !isMemberSegment
+                    && !(lexeme.length() == 2 && lexeme.at(1) >= QLatin1Char('0') && lexeme.at(1) <= QLatin1Char('7'))) {
+                    fail(QStringLiteral("L004"),
+                         QStringLiteral("Output surface reference '%1' is out of range; expected o0-o7 at line %2 col %3")
+                             .arg(lexeme).arg(startLine).arg(startCol),
+                         i, j);
+                }
+                add(tokenType, lexeme, startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
             }
-            add(tokenType, lexeme, startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
         }
 
         // volume reference (vol0-vol7, or more digits) -- tested BEFORE vel
@@ -245,10 +254,12 @@ QJsonArray lex(const QString& src) {
             && isDigit(at(src, i + 3))) {
             int j = i + 3;
             while (j < n && isDigit(src.at(j))) j++;
-            add(TokenType::VOL_REF, src.mid(i, j - i), startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
+            if (!isIdentTail(at(src, j))) {
+                add(TokenType::VOL_REF, src.mid(i, j - i), startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
+            }
         }
 
         // geometry reference (geo0-geo7)
@@ -256,10 +267,12 @@ QJsonArray lex(const QString& src) {
             && isDigit(at(src, i + 3))) {
             int j = i + 3;
             while (j < n && isDigit(src.at(j))) j++;
-            add(TokenType::GEO_REF, src.mid(i, j - i), startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
+            if (!isIdentTail(at(src, j))) {
+                add(TokenType::GEO_REF, src.mid(i, j - i), startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
+            }
         }
 
         // xyz reference (xyz0-xyz7) -- agent position surfaces
@@ -267,10 +280,12 @@ QJsonArray lex(const QString& src) {
             && isDigit(at(src, i + 3))) {
             int j = i + 3;
             while (j < n && isDigit(src.at(j))) j++;
-            add(TokenType::XYZ_REF, src.mid(i, j - i), startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
+            if (!isIdentTail(at(src, j))) {
+                add(TokenType::XYZ_REF, src.mid(i, j - i), startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
+            }
         }
 
         // vel reference (vel0-vel7) -- agent velocity surfaces; 'v' is
@@ -280,10 +295,12 @@ QJsonArray lex(const QString& src) {
             && isDigit(at(src, i + 3))) {
             int j = i + 3;
             while (j < n && isDigit(src.at(j))) j++;
-            add(TokenType::VEL_REF, src.mid(i, j - i), startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
+            if (!isIdentTail(at(src, j))) {
+                add(TokenType::VEL_REF, src.mid(i, j - i), startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
+            }
         }
 
         // rgba reference (rgba0-rgba7) -- agent color surfaces
@@ -291,10 +308,12 @@ QJsonArray lex(const QString& src) {
             && at(src, i + 3) == QLatin1Char('a') && isDigit(at(src, i + 4))) {
             int j = i + 4;
             while (j < n && isDigit(src.at(j))) j++;
-            add(TokenType::RGBA_REF, src.mid(i, j - i), startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
+            if (!isIdentTail(at(src, j))) {
+                add(TokenType::RGBA_REF, src.mid(i, j - i), startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
+            }
         }
 
         // mesh reference (mesh0-mesh7) -- mesh geometry surfaces
@@ -302,10 +321,12 @@ QJsonArray lex(const QString& src) {
             && at(src, i + 3) == QLatin1Char('h') && isDigit(at(src, i + 4))) {
             int j = i + 4;
             while (j < n && isDigit(src.at(j))) j++;
-            add(TokenType::MESH_REF, src.mid(i, j - i), startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
+            if (!isIdentTail(at(src, j))) {
+                add(TokenType::MESH_REF, src.mid(i, j - i), startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
+            }
         }
 
         // html hex color literal -- only length 4/7/9 (3/6/8 hex digits);

@@ -500,8 +500,10 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Numeric define promotion must preserve JSON's full number range and
-    // serialize non-finite results as null, as the pinned graph oracle does.
+    // Numeric define promotion must preserve JSON's full number range. A
+    // non-finite literal is rejected by the validator before promotion (S002
+    // plus the parameter's own default), so LOOP_OFFSET keeps noise()'s 300
+    // default and no non-finite value reaches a define from a number literal.
     {
         struct DefineCase {
             const char* expression;
@@ -509,9 +511,9 @@ int main(int argc, char** argv) {
             double numberExpected;
         };
         const DefineCase cases[] = {
-            {"1 / 0", true, 0.0},
-            {"-1 / 0", true, 0.0},
-            {"0 / 0", true, 0.0},
+            {"1 / 0", false, 300.0},
+            {"-1 / 0", false, 300.0},
+            {"0 / 0", false, 300.0},
             {"2147483648", false, 2147483648.0},
             {"-2147483649", false, -2147483649.0},
             {"300.75", false, 300.0},
@@ -601,6 +603,20 @@ int main(int argc, char** argv) {
                   "palette index 2 expands to fiveG's palettePhase [.727029,.08039695,.10427457]");
             check(p0->uniforms.value(QStringLiteral("paletteMode")).toDouble() == 3.0,
                   "palette index 2 (fiveG) has classicNoisedeck mode 3 (rgb)");
+        }
+
+        // Reference palette-expansion.js expandPalette: a fractional index
+        // expands to nothing, so the pass keeps the plain vec3 defaults
+        // instead of truncating to palette 3 (afterimage).
+        const nm::ExpandResult frac = expandSrc(
+            QStringLiteral("search classicNoisedeck\nnoise(palette: 3.7).write(o0)\nrender(o0)\n"));
+        const nm::ExpandedPass* f0 = findPass(frac, QStringLiteral("_pass_0"));
+        check(f0 != nullptr, "palette test: fractional-index pass 0 exists");
+        if (f0) {
+            const QJsonArray amp = f0->uniforms.value(QStringLiteral("paletteAmp")).toArray();
+            check(amp.size() == 3 && numEq(amp.at(0).toDouble(), 0.5) && numEq(amp.at(1).toDouble(), 0.5)
+                      && numEq(amp.at(2).toDouble(), 0.5),
+                  "palette index 3.7 expands to nothing (the vec3 default stays [.5,.5,.5])");
         }
     }
 

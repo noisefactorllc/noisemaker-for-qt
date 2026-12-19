@@ -17,5 +17,7 @@ remap(zone0_bounds: vec4(0.1, 0.2, 0.3, 0.4)).write(o2)
 remap(zone0_bounds: vec4(0.1, 0.2, 0.3)).write(o3)
 solid(color: vec2(1, 2)).write(o4)
 remap(zone0_bounds: vec4(0.1, x, 0.3, 0.4)).write(o5)
+media(imageSize: 5).write(o6)
+media(imageSize: time).write(o7)
 
 render(o0)

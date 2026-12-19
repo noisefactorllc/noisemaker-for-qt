@@ -285,6 +285,9 @@ void testLiveParameters(nm::EffectRegistry& registry) {
     check(nm::expandPalette(55).value(QStringLiteral("paletteOffset")).toArray() == QJsonArray({0.56, 0.35, 0.14}),
           "expandPalette(55) is vintagePhoto");
     check(nm::expandPalette(0).isEmpty() && nm::expandPalette(56).isEmpty(), "expandPalette rejects out-of-range indices");
+    check(nm::expandPalette(3.7).isEmpty() && nm::expandPalette(std::numeric_limits<double>::quiet_NaN()).isEmpty()
+              && nm::expandPalette(std::numeric_limits<double>::infinity()).isEmpty(),
+          "expandPalette rejects a non-integer index instead of truncating it");
 
     // convertParameterForUniform coercions.
     const QJsonObject intSpec{{QStringLiteral("type"), QStringLiteral("int")}};
