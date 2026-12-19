@@ -1346,6 +1346,19 @@ int main(int argc, char** argv) {
                 && authoredSeeds.at(0).toString() == QStringLiteral("matrixSeed");
         }
         check(foundAuthored, "an authored matrixSeed overrides the inherited draw");
+
+        // The compiled result reports `draws` exactly as the reference does
+        // (validator.js: `if (draws) result.draws = true`; `let draws =
+        // hasSeedDirective`), so a seeded program is marked and an unseeded one
+        // carries no field.
+        check(out.value(QStringLiteral("draws")).toBool(false),
+              "a program with a seed directive reports draws: true");
+        check(authored.value(QStringLiteral("draws")).toBool(false),
+              "a seeded program with an authored seed still reports draws: true");
+        const QJsonObject unseeded = validateSrc(QStringLiteral(
+            "search synth\nnoise().write(o0)\nrender(o0)\n"));
+        check(!unseeded.contains(QStringLiteral("draws")),
+              "a program without a seed directive carries no draws field");
     }
 
     if (g_failures == 0) {

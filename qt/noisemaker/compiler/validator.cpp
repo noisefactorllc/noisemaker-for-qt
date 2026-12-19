@@ -335,6 +335,11 @@ private:
     int tempIndex_ = 0;
     uint32_t programSeed_ = 0;  // the `seed <N>` directive's value; 0 when absent
     bool hasSeedDirective_ = false;  // seeds inherit only from a `seed <N>` program
+    // Whether the program draws anything (reference validator.js `let draws =
+    // hasSeedDirective`, set again for a random call, a maybe decision and every
+    // applied inherited seed). This port implements the seed directive and
+    // inherited seeds; the compiled result reports `draws: true` for them.
+    bool draws_ = false;
     QStringList authoredSeedsOut_;   // seed parameters the program set, in order
     QString shadersVersion_;
     bool isLegacy1x_ = false;
@@ -2136,6 +2141,7 @@ QJsonValue Validator::resolveArgs(QJsonArray& chain, const OpSpec& spec, const Q
         const uint32_t draw = draws::drawU32(programSeed_, key);
         args.insert(def.name, draws::randIntFrom(draw, std::ceil(def.minAsDouble()), std::floor(def.maxAsDouble())));
         inheritedSeeds->insert(def.name, true);
+        draws_ = true;  // an applied inherited seed is a draw
     }
 
     if (hasKw && kw.contains(QStringLiteral("_id"))) {
@@ -3126,6 +3132,9 @@ QJsonObject Validator::run(const QJsonObject& ast) {
         programSeed_ = static_cast<uint32_t>(seedDirective.toObject().value(QStringLiteral("value")).toDouble());
         hasSeedDirective_ = true;
     }
+    // A program with a seed directive draws (reference validator.js: `let draws =
+    // hasSeedDirective`).
+    draws_ = hasSeedDirective_;
     reserveElementIds(ast.value(QStringLiteral("plans")));
     reserveElementIds(ast.value(QStringLiteral("vars")));
 
@@ -3195,6 +3204,12 @@ QJsonObject Validator::run(const QJsonObject& ast) {
     // result.parts = ast.parts`).
     if (ast.contains(QStringLiteral("parts"))) {
         result.insert(QStringLiteral("parts"), ast.value(QStringLiteral("parts")));
+    }
+    // Recorded only for a program that draws, so the compiled output of every
+    // other program is unchanged (reference validator.js: `if (draws)
+    // result.draws = true`).
+    if (draws_) {
+        result.insert(QStringLiteral("draws"), true);
     }
     if (ast.contains(QStringLiteral("trailingComments"))) {
         result.insert(QStringLiteral("trailingComments"), ast.value(QStringLiteral("trailingComments")));
