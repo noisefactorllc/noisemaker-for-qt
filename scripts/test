@@ -121,7 +121,7 @@ function runCpp() {
     const build = ['--build', buildDir, '--config', 'Release', '--parallel']
     if (targets) build.push('--target', ...targets)
     run('cmake', build)
-    const ctest = ['--test-dir', buildDir, '--config', 'Release', '--output-on-failure']
+    const ctest = ['--test-dir', buildDir, '-C', 'Release', '--output-on-failure']
     if (targets) ctest.push('-R', `^(${targets.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})$`)
     const xvfb = process.platform === 'linux' && spawnSync('sh', ['-c', 'command -v xvfb-run']).status === 0
     if (xvfb) run('xvfb-run', ['-a', '-s', '-screen 0 1280x1024x24', 'ctest', ...ctest])
