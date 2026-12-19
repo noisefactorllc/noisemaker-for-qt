@@ -69,6 +69,7 @@ function scenario(seed, count) {
         } else if (r < 0.64) events.push({ op: 'deviceRawUnavailable', id: pick(devices).id })
         else if (r < 0.66) events.push({ op: 'disconnectDevice', id: pick(devices).id })
         else if (r < 0.68) events.push({ op: 'inventory', devices: devices.map(d => ({ ...d, connected: rand() < 0.8 })) })
+        else if (r < 0.685) events.push({ op: 'inventoryClear' })
         else if (r < 0.72) events.push({ op: 'registerDefault', count: pick([1, 2, 4, 8, 0, 33, 32]) })
         else if (r < 0.73) events.push({ op: 'disconnectDefault' })
         else if (r < 0.80) events.push({ op: 'spectrum', bytes: bytesOf(pick([128, 64, 300])) })
@@ -131,6 +132,7 @@ function runOracle(sc) {
         case 'deviceRawUnavailable': state.setDeviceRawUnavailable(e.id); break
         case 'disconnectDevice': state.disconnectDevice(e.id); break
         case 'inventory': state.setDeviceInventory(e.devices); break
+        case 'inventoryClear': state.setDeviceInventory(null); break
         case 'registerDefault': state.registerDefaultChannels(e.count); break
         case 'disconnectDefault': state.disconnectDefaultInput(); break
         case 'spectrum': state.setSpectrum(Uint8Array.from(e.bytes)); break

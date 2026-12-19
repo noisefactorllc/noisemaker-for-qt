@@ -99,6 +99,15 @@ int main(int argc, char** argv) {
     check(std::fabs(resolve(evaluator, input, audio(4, {{"channel", 4}, {"name", QStringLiteral("Interface")}})) - 0.25) < 0.01,
           "a device channel raw value carries its DC offset");
     input.state().setDeviceInventory({iface, nm::AudioDevice{QStringLiteral("iface-2"), QStringLiteral("Interface"), 2, true}});
+    check(input.snapshot().contains(QStringLiteral("deviceInventory")),
+          "a supplied inventory reaches the audio snapshot");
+    input.state().clearDeviceInventory();
+    check(!input.snapshot().contains(QStringLiteral("deviceInventory")),
+          "a cleared inventory leaves no deviceInventory field in the audio snapshot");
+    input.state().setDeviceInventory({iface});
+    check(input.snapshot().value(QStringLiteral("deviceInventory")).toObject().contains(QStringLiteral("Interface")),
+          "an inventory supplied after a clear reaches the snapshot again");
+    input.state().setDeviceInventory({iface, nm::AudioDevice{QStringLiteral("iface-2"), QStringLiteral("Interface"), 2, true}});
     check(resolve(evaluator, input, audio(3, {{"channel", 3}, {"name", QStringLiteral("Interface")}})) == 0.0,
           "an ambiguous inventory name selects nothing");
     check(resolve(evaluator, input, audio(3, {{"channel", 3}, {"name", QStringLiteral("Interface")}, {"id", QStringLiteral("iface-1")}})) > 0.0,

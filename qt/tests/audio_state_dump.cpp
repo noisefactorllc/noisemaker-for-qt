@@ -99,6 +99,8 @@ int main(int argc, char** argv) {
                 QVector<nm::AudioDevice> devices;
                 for (const QJsonValue& d : e.value(QStringLiteral("devices")).toArray()) devices.append(device(d.toObject()));
                 state.setDeviceInventory(devices);
+            } else if (op == QStringLiteral("inventoryClear")) {
+                state.clearDeviceInventory();
             } else if (op == QStringLiteral("registerDefault")) {
                 state.registerDefaultChannels(e.value(QStringLiteral("count")).toInt());
             } else if (op == QStringLiteral("disconnectDefault")) {
