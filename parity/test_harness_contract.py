@@ -670,19 +670,17 @@ class HarnessContractTests(unittest.TestCase):
         result = run_test(NM_CHANGED_FILES="qt/tests/test_stub.cpp", NM_QT_BUILD_DIR=str(self.tmp / "b1"))
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, output)
-        self.assertIn("1/1 Test #1: test_stub", output)
-        self.assertIn("100% tests passed, 0 tests failed out of 1", output)
+        self.assertRegex(output, r"1/1 Test #1: test_stub \.+ +Passed")
+        self.assertRegex(output, r"100% tests passed(, 0 tests failed)? out of 1")
         self.assertNotIn("test_other", output)
 
         # Any other changed qt/ path runs the whole suite, both tests.
         result = run_test(NM_CHANGED_FILES="qt/noisemaker/runtime/audio_state.cpp", NM_QT_BUILD_DIR=str(self.tmp / "b2"))
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, output)
-        self.assertIn("test_stub", output)
-        self.assertIn("test_other", output)
-        self.assertIn("test_quick_item", output)
-        self.assertIn("100% tests passed, 0 tests failed out of 3", output)
-
+        for name in ("test_stub", "test_other", "test_quick_item"):
+            self.assertRegex(output, rf"Test #[0-9]+: {name} \.+ +Passed")
+        self.assertRegex(output, r"100% tests passed(, 0 tests failed)? out of 3")
         # A path outside qt/ leaves the C++ layer out entirely.
         result = run_test(NM_CHANGED_FILES="docs/readme.md", NM_QT_BUILD_DIR=str(self.tmp / "b4"))
         output = result.stdout + result.stderr
@@ -690,6 +688,13 @@ class HarnessContractTests(unittest.TestCase):
         self.assertIn("no parity suite component exercises the changed paths", output)
         self.assertNotIn("Test project", output)
         self.assertFalse((self.tmp / "b4").exists(), output)
+
+        (root / "qt" / "stub.cpp").write_text("int main() { return 1; }\n")
+        result = run_test(NM_CHANGED_FILES="qt/tests/test_stub.cpp", NM_QT_BUILD_DIR=str(self.tmp / "b5"))
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertNotIn("100% tests passed", output)
+        (root / "qt" / "stub.cpp").write_text("int main() { return 0; }\n")
 
         # A failed configure fails the run instead of reporting success.
         (root / "qt" / "CMakeLists.txt").write_text("this is not cmake\n")
