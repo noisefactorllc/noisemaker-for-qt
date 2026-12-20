@@ -349,6 +349,8 @@ private:
     int partInstance_ = 0;
     int partInstances_ = 0;
     QString letOriginScope() const;
+    QStringList letOriginScopes() const;
+    bool letIdOriginKnown(const QString& position) const;
     QMap<QString, int> occurrences_;
     QList<QPair<QString, QJsonValue>> duplicateIds_;
 
@@ -376,7 +378,7 @@ private:
     QSet<QString> authoredIdsIn(const QJsonValue& nodes) const;
     void enterPart(const QJsonObject& decl, const QJsonObject& use, const QString& useKey);
     void leavePart();
-    void declarePartLet(const QJsonObject& item, const QJsonObject& use);
+    void declarePartLet(const QJsonObject& item);
     struct SavedPartState {
         QSet<QString> authoredIds, claimedNames, givenNames;
         QMap<QString, int> occurrences;
@@ -705,6 +707,16 @@ static QString literalElementId(const QJsonValue& id) {
     return pattern.match(value).hasMatch() ? value : QString();
 }
 
+// A read()/read3d()/write()/write3d() call names a surface, not a chain
+// element, so the unnamed-use rule does not apply to an `_id:` on it
+// (reference validator.js: rejectValueId).
+static bool namedElementCall(const QJsonValue& node) {
+    if (nodeType(node) != NodeKind::Call) return false;
+    const QString name = node.toObject().value(QStringLiteral("name")).toString();
+    return name != QStringLiteral("read") && name != QStringLiteral("read3d")
+        && name != QStringLiteral("write") && name != QStringLiteral("write3d");
+}
+
 void Validator::reserveElementIds(const QJsonValue& node) {
     if (node.isArray()) {
         for (const auto& item : node.toArray()) reserveElementIds(item);
@@ -720,6 +732,34 @@ QString Validator::letOriginScope() const {
     return partInstance_ == 0 ? QString() : QStringLiteral("part:") + QString::number(partInstance_);
 }
 
+// The naming scopes active at this point, innermost first: the enclosing part
+// instances and then the top level. An `_id:` written in a let is realized
+// wherever the let value is read, including inside a part nested in the part
+// that declared it, so its origin is looked up in each active scope.
+QStringList Validator::letOriginScopes() const {
+    QStringList scopes;
+    if (partInstance_ != 0) scopes.append(QStringLiteral("part:") + QString::number(partInstance_));
+    for (int i = partStates_.size() - 1; i >= 0; --i) {
+        const int instance = partStates_.at(i).partInstance;
+        if (instance == 0) continue;
+        const QString scope = QStringLiteral("part:") + QString::number(instance);
+        if (!scopes.contains(scope)) scopes.append(scope);
+    }
+    scopes.append(QString());
+    return scopes;
+}
+
+// Whether an `_id:` at this source position already carries a let origin. A
+// value that comes from another let keeps that let's origin when a use
+// argument is cloned (reference markLetIds: only an _id without one is marked).
+bool Validator::letIdOriginKnown(const QString& position) const {
+    const QString suffix = QLatin1Char('\u0001') + position;
+    for (const QString& scope : letOriginScopes()) {
+        if (letIdOrigins_.contains(scope + suffix)) return true;
+    }
+    return false;
+}
+
 // A call written in a let consumes its occurrence at declaration. The
 // substituted copies keep the original location and do not get new names.
 void Validator::recordLetElements(const QJsonValue& node, bool trackIds) {
@@ -729,7 +769,10 @@ void Validator::recordLetElements(const QJsonValue& node, bool trackIds) {
         const auto object = node.toObject();
         const auto id = object.value(QStringLiteral("_id")).toObject();
         if (trackIds && !id.isEmpty()) {
-            letIdOrigins_.insert(letOriginScope() + QLatin1Char('\u0001') + sourcePosition(id));
+            const QString position = sourcePosition(id);
+            if (!position.isEmpty() && !letIdOriginKnown(position)) {
+                letIdOrigins_.insert(letOriginScope() + QLatin1Char('\u0001') + position);
+            }
         }
         if (nodeType(node) == NodeKind::Call) {
             const auto position = sourcePosition(object);
@@ -932,14 +975,14 @@ void Validator::enterPart(const QJsonObject& decl, const QJsonObject& use, const
     partStack_.append(decl.value(QStringLiteral("name")).toString());
 }
 
-void Validator::declarePartLet(const QJsonObject& item, const QJsonObject& use) {
+void Validator::declarePartLet(const QJsonObject& item) {
     bindVar(item);
     const QString name = item.value(QStringLiteral("name")).toString();
     if (partOverrides_.contains(name)) {
         // The use's argument takes the let's place; its elements draw under
         // the replaced let's key and are not counted in the body
         // (reference withPart: recordLetCalls + symbols.set).
-        recordLetElements(use.value(QStringLiteral("kwargs")).toObject().value(name), true);
+        recordLetElements(partOverrides_.value(name), true);
         symbols_.insert(name, partOverrides_.value(name));
     }
 }
@@ -993,6 +1036,18 @@ bool Validator::recordElementId(const QJsonValue& id, const QJsonValue& element,
     if (id.isUndefined()) return false;
     const QJsonObject node = id.toObject();
     const QJsonValue at = node.contains(QStringLiteral("loc")) ? id : element;
+    // The unnamed-use rule covers chain elements only, and it is reported
+    // before the literal is validated, so an invalid _id: inside an unnamed
+    // use reports both (reference validator.js:2557).
+    if (namedElementCall(element)) {
+        for (const auto& u : usePath_) {
+            if (!u.second) {
+                pushDiag(QStringLiteral("S001"), element,
+                         QStringLiteral("an _id: inside a part needs an _id: on every use of that part"));
+                break;
+            }
+        }
+    }
     if (node.contains(QStringLiteral("_varRef")) || literalElementId(id).isEmpty()) {
         pushDiag(QStringLiteral("S001"), at,
                  QStringLiteral("_id: takes a string literal of letters, digits and '_' that starts with a letter"));
@@ -1000,20 +1055,16 @@ bool Validator::recordElementId(const QJsonValue& id, const QJsonValue& element,
     }
     const QString idStr = node.value(QStringLiteral("value")).toString();
     args.insert(QStringLiteral("_id"), idStr);
-    for (const auto& u : usePath_) {
-        if (!u.second) {
-            pushDiag(QStringLiteral("S001"), element,
-                     QStringLiteral("an _id: inside a part needs an _id: on every use of that part"));
-            break;
-        }
-    }
     const auto position = sourcePosition(node);
     if (!position.isEmpty()) {
-        const QString topKey = QStringLiteral("\u0001") + position;
-        const QString scopedKey = letOriginScope() + QStringLiteral("\u0001") + position;
         QString originKey;
-        if (letIdOrigins_.contains(scopedKey)) originKey = scopedKey;
-        else if (letIdOrigins_.contains(topKey)) originKey = topKey;
+        for (const QString& scope : letOriginScopes()) {
+            const QString key = scope + QLatin1Char('\u0001') + position;
+            if (letIdOrigins_.contains(key)) {
+                originKey = key;
+                break;
+            }
+        }
         if (!originKey.isEmpty()) {
             if (usedLetIds_.contains(originKey)) {
                 pushDiag(QStringLiteral("S011"), at,
@@ -1534,7 +1585,7 @@ QJsonValue Validator::compileStmt(const QJsonObject& stmt) {
                 const QJsonObject item = itemVal.toObject();
                 const QString itemType = item.value(QStringLiteral("type")).toString();
                 if (itemType == NodeKind::VarAssign) {
-                    declarePartLet(item, use);
+                    declarePartLet(item);
                 } else if (itemType == NodeKind::IfStmt
                            || !item.value(QStringLiteral("write")).isNull()
                            || !item.value(QStringLiteral("write3d")).isNull()) {
@@ -1652,7 +1703,7 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
                 const QJsonObject item = itemVal.toObject();
                 const QString itemType = item.value(QStringLiteral("type")).toString();
                 if (itemType == NodeKind::VarAssign) {
-                    declarePartLet(item, original);
+                    declarePartLet(item);
                 } else if (itemType == NodeKind::ChainTail
                            || (item.value(QStringLiteral("chain")).isArray()
                                && item.value(QStringLiteral("write")).isNull()

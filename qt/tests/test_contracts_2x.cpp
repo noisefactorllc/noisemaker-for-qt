@@ -1368,6 +1368,121 @@ void testPartLetScopedIds(nm::EffectRegistry& reg) {
     }
     check(overrideS001 == 2, "use argument: two reads of an unnamed use's argument emit two S001");
     check(overrideS011 == 1, "use argument: two reads of one use's argument emit one S011");
+
+    // A let declared in an outer part is still one let value when an inner
+    // part read it: each use of the inner part realizes the same origin id.
+    const QString nestedSrc = QStringLiteral(
+        "search synth, mixer\n"
+        "part inner {\n"
+        "  .blendMode(blendTex: g)\n"
+        "}\n"
+        "part outer {\n"
+        "  let g = media(_id: \"photo\")\n"
+        "  noise().use(inner, _id: \"m1\").use(inner, _id: \"m2\")\n"
+        "}\n"
+        "noise().use(outer, _id: \"a\").write(o0)\n"
+        "render(o0)\n");
+    const QJsonObject nestedVal = compileValidate(nestedSrc, reg);
+    int nestedS011 = 0;
+    for (const QJsonValue& dv : nestedVal.value(QStringLiteral("diagnostics")).toArray()) {
+        if (dv.toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S011")) ++nestedS011;
+    }
+    check(nestedS011 == 1,
+          "nested part: an outer let read inside two uses of an inner part emits one S011");
+    QStringList nestedScopes;
+    for (const QJsonValue& sv : nestedVal.value(QStringLiteral("plans")).toArray().first().toObject()
+             .value(QStringLiteral("chain")).toArray()) {
+        const QJsonObject step = sv.toObject();
+        if (step.value(QStringLiteral("op")).toString() == QStringLiteral("synth.media")) {
+            nestedScopes.append(step.value(QStringLiteral("idScope")).toString());
+        }
+    }
+    check(nestedScopes == QStringList({QStringLiteral("a/m1"), QString()}),
+          "nested part: only the first read of the outer let carries the use scope");
+
+    const QString overrideNestedSrc = QStringLiteral(
+        "search synth, mixer\n"
+        "part inner {\n"
+        "  let x = media(_id: \"own\")\n"
+        "  .blendMode(blendTex: x)\n"
+        "}\n"
+        "part outer {\n"
+        "  let g = media(_id: \"photo\")\n"
+        "  noise().use(inner, _id: \"m1\", x: g).use(inner, _id: \"m2\", x: g)\n"
+        "}\n"
+        "noise().use(outer, _id: \"a\").write(o0)\n"
+        "render(o0)\n");
+    const QJsonObject overrideNestedVal = compileValidate(overrideNestedSrc, reg);
+    int overrideNestedS011 = 0;
+    for (const QJsonValue& dv : overrideNestedVal.value(QStringLiteral("diagnostics")).toArray()) {
+        if (dv.toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S011")) ++overrideNestedS011;
+    }
+    check(overrideNestedS011 == 1,
+          "nested part: a let value passed as the inner use's argument emits one S011 when read twice");
+
+    // Each use of a part marks the let again: the per-use origin is recorded
+    // for the scope of that use, so a second use repeats the S011.
+    const QString reusedSrc = QStringLiteral(
+        "search synth, mixer\n"
+        "part p {\n"
+        "  let g = media(_id: \"photo\")\n"
+        "  noise().blendMode(blendTex: g).blendMode(blendTex: g)\n"
+        "}\n"
+        "noise().use(p, _id: \"a\").use(p, _id: \"b\").write(o0)\n"
+        "render(o0)\n");
+    const QJsonObject reusedVal = compileValidate(reusedSrc, reg);
+    int reusedS011 = 0;
+    for (const QJsonValue& dv : reusedVal.value(QStringLiteral("diagnostics")).toArray()) {
+        if (dv.toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S011")) ++reusedS011;
+    }
+    check(reusedS011 == 2, "part let: a second use of the part emits its own S011");
+
+    const QString reusedNestedSrc = QStringLiteral(
+        "search synth, mixer\n"
+        "part inner {\n"
+        "  let x = media(_id: \"own\")\n"
+        "  .blendMode(blendTex: x)\n"
+        "}\n"
+        "part outer {\n"
+        "  let g = media(_id: \"photo\")\n"
+        "  noise().use(inner, _id: \"m1\", x: g).use(inner, _id: \"m2\", x: g)\n"
+        "}\n"
+        "noise().use(outer, _id: \"a\").use(outer, _id: \"b\").write(o0)\n"
+        "render(o0)\n");
+    const QJsonObject reusedNestedVal = compileValidate(reusedNestedSrc, reg);
+    int reusedNestedS011 = 0;
+    for (const QJsonValue& dv : reusedNestedVal.value(QStringLiteral("diagnostics")).toArray()) {
+        if (dv.toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S011")) ++reusedNestedS011;
+    }
+    check(reusedNestedS011 == 2,
+          "nested part: a second use of the outer part emits its own S011 for the outer let");
+
+    // write() names a surface, not a chain element, so its _id: does not need
+    // an _id: on the enclosing use (reference rejectValueId).
+    const QString writeIdSrc = QStringLiteral(
+        "search synth, mixer\n"
+        "part p {\n"
+        "  noise().write(o0, _id: \"w\")\n"
+        "}\n"
+        "use(p)\n"
+        "render(o0)\n");
+    check(compileValidate(writeIdSrc, reg).value(QStringLiteral("diagnostics")).toArray().isEmpty(),
+          "part: an _id: on write() inside an unnamed use draws no S001");
+
+    const QString invalidIdSrc = QStringLiteral(
+        "search synth, mixer\n"
+        "part p {\n"
+        "  .blendMode(blendTex: media(_id: 123))\n"
+        "}\n"
+        "noise().use(p).write(o0)\n"
+        "render(o0)\n");
+    int invalidS001 = 0;
+    for (const QJsonValue& dv : compileValidate(invalidIdSrc, reg)
+             .value(QStringLiteral("diagnostics")).toArray()) {
+        if (dv.toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S001")) ++invalidS001;
+    }
+    check(invalidS001 == 2,
+          "part: an invalid _id: inside an unnamed use reports the literal and the unnamed use");
 }
 
 void testLegacy1xUserEffectOverlay(const nm::EffectRegistry& baseReg) {
