@@ -1238,6 +1238,138 @@ void testPartUseScopedMediaIds(nm::EffectRegistry& reg) {
           "part/use: the two media steps are step 1 and step 3");
 }
 
+void testPartLetScopedIds(nm::EffectRegistry& reg) {
+    const QString letsSrc = QStringLiteral(
+        "search synth, mixer\n"
+        "part p {\n"
+        "  let g = media(_id: \"photo\")\n"
+        "  noise().blendMode(blendTex: g)\n"
+        "}\n"
+        "noise().use(p, _id: \"a\").use(p, _id: \"b\").write(o0)\n"
+        "render(o0)\n");
+    const QJsonObject letsVal = compileValidate(letsSrc, reg);
+    check(letsVal.value(QStringLiteral("diagnostics")).toArray().isEmpty(),
+          "part let: a per-use declaration draws no diagnostic");
+
+    const QJsonArray chain = letsVal.value(QStringLiteral("plans")).toArray().first().toObject()
+        .value(QStringLiteral("chain")).toArray();
+    QStringList mediaScopes;
+    QStringList mediaIds;
+    bool inlineStarterAuthored = false;
+    for (const QJsonValue& sv : chain) {
+        const QJsonObject step = sv.toObject();
+        if (step.value(QStringLiteral("op")).toString() == QStringLiteral("synth.media")) {
+            mediaScopes.append(step.value(QStringLiteral("idScope")).toString());
+            mediaIds.append(step.value(QStringLiteral("args")).toObject()
+                .value(QStringLiteral("_id")).toString());
+        }
+        if (step.value(QStringLiteral("inlineStarter")).toBool(false)
+            && step.contains(QStringLiteral("authoredInputs"))) {
+            inlineStarterAuthored = true;
+        }
+    }
+    check(mediaScopes == QStringList({QStringLiteral("a"), QStringLiteral("b")}),
+          "part let: each use scopes the let's media step to its own use path");
+    check(mediaIds == QStringList({QStringLiteral("photo"), QStringLiteral("photo")}),
+          "part let: each scoped media step keeps the let's own _id:");
+    check(!inlineStarterAuthored,
+          "part let: an inline starter with no authored input omits authoredInputs");
+
+    const auto letsExp = nm::expand(letsVal, reg);
+    QStringList textureIds;
+    for (const QJsonValue& mv : letsExp.mediaSteps) {
+        textureIds.append(mv.toObject().value(QStringLiteral("textureId")).toString());
+    }
+    check(textureIds.contains(QStringLiteral("id_a/photo@synth.media_imageTex")),
+          "part let: the first use binds id_a/photo@synth.media_imageTex");
+    check(textureIds.contains(QStringLiteral("id_b/photo@synth.media_imageTex")),
+          "part let: the second use binds id_b/photo@synth.media_imageTex");
+
+    const QString missingSrc = QStringLiteral(
+        "search synth, mixer\n"
+        "part p {\n"
+        "  let g = media(_id: \"photo\")\n"
+        "  noise().blendMode(blendTex: g)\n"
+        "}\n"
+        "noise().use(p, _id: \"a\").use(p).write(o0)\n"
+        "render(o0)\n");
+    const QJsonObject missingVal = compileValidate(missingSrc, reg);
+    int s001 = 0;
+    QString s001Message;
+    for (const QJsonValue& dv : missingVal.value(QStringLiteral("diagnostics")).toArray()) {
+        if (dv.toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S001")) {
+            ++s001;
+            s001Message = dv.toObject().value(QStringLiteral("message")).toString();
+        }
+    }
+    check(s001 == 1, "part let: an _id: with a use that has no _id: emits one S001");
+    check(s001Message == QStringLiteral("an _id: inside a part needs an _id: on every use of that part: 'media'"),
+          "part let: S001 names the part element");
+
+    const QString argSrc = QStringLiteral(
+        "search synth, mixer\n"
+        "part p {\n"
+        "  let g = noise()\n"
+        "  .blendMode(blendTex: g)\n"
+        "}\n"
+        "noise().use(p, g: media(_id: \"argphoto\")).use(p, g: media(_id: \"argphoto\")).write(o0)\n"
+        "render(o0)\n");
+    const QJsonObject argVal = compileValidate(argSrc, reg);
+    int argS001 = 0;
+    bool argS011 = false;
+    for (const QJsonValue& dv : argVal.value(QStringLiteral("diagnostics")).toArray()) {
+        const QString code = dv.toObject().value(QStringLiteral("code")).toString();
+        if (code == QStringLiteral("S001")) ++argS001;
+        if (code == QStringLiteral("S011")) argS011 = true;
+    }
+    check(argS001 == 2, "use argument: each unnamed use of a part with an argument _id: emits S001");
+    check(!argS011, "use argument: an argument _id: is not a shared let value");
+
+    const QString twiceSrc = QStringLiteral(
+        "search synth, mixer\n"
+        "part p {\n"
+        "  let g = media(_id: \"photo\")\n"
+        "  noise().blendMode(blendTex: g).blendMode(blendTex: g)\n"
+        "}\n"
+        "noise().use(p, _id: \"a\").write(o0)\n"
+        "render(o0)\n");
+    const QJsonObject twiceVal = compileValidate(twiceSrc, reg);
+    int twiceS011 = 0;
+    for (const QJsonValue& dv : twiceVal.value(QStringLiteral("diagnostics")).toArray()) {
+        if (dv.toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S011")) ++twiceS011;
+    }
+    check(twiceS011 == 1, "part let: two reads of the let in one use emit one S011");
+    QStringList twiceScopes;
+    for (const QJsonValue& sv : twiceVal.value(QStringLiteral("plans")).toArray().first().toObject()
+             .value(QStringLiteral("chain")).toArray()) {
+        const QJsonObject step = sv.toObject();
+        if (step.value(QStringLiteral("op")).toString() == QStringLiteral("synth.media")) {
+            twiceScopes.append(step.value(QStringLiteral("idScope")).toString());
+        }
+    }
+    check(twiceScopes == QStringList({QStringLiteral("a"), QString()}),
+          "part let: only the first read of the let carries the use scope");
+
+    const QString overrideTwiceSrc = QStringLiteral(
+        "search synth, mixer\n"
+        "part p {\n"
+        "  let g = noise()\n"
+        "  noise().blendMode(blendTex: g).blendMode(blendTex: g)\n"
+        "}\n"
+        "noise().use(p, g: media(_id: \"photo\")).write(o0)\n"
+        "render(o0)\n");
+    const QJsonObject overrideTwiceVal = compileValidate(overrideTwiceSrc, reg);
+    int overrideS001 = 0;
+    int overrideS011 = 0;
+    for (const QJsonValue& dv : overrideTwiceVal.value(QStringLiteral("diagnostics")).toArray()) {
+        const QString code = dv.toObject().value(QStringLiteral("code")).toString();
+        if (code == QStringLiteral("S001")) ++overrideS001;
+        if (code == QStringLiteral("S011")) ++overrideS011;
+    }
+    check(overrideS001 == 2, "use argument: two reads of an unnamed use's argument emit two S001");
+    check(overrideS011 == 1, "use argument: two reads of one use's argument emit one S011");
+}
+
 void testLegacy1xUserEffectOverlay(const nm::EffectRegistry& baseReg) {
     nm::EffectRegistry callerReg = baseReg;
     const QByteArray userDef = R"({
@@ -1302,6 +1434,7 @@ int main() {
     testEmitterStateSizePreservation(reg);
     testKeyedExternalTextures(reg);
     testPartUseScopedMediaIds(reg);
+    testPartLetScopedIds(reg);
     testLegacy1xUserEffectOverlay(reg);
 
     if (g_failures > 0) {

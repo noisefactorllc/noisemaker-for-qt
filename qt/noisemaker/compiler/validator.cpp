@@ -345,7 +345,10 @@ private:
     bool isLegacy1x_ = false;
     QSet<QString> seenElementIds_;
     QSet<QString> authoredIds_, claimedNames_, givenNames_;
-    QSet<QString> letCalls_, letIdPositions_, usedLetIds_;
+    QSet<QString> letCalls_, letIdOrigins_, usedLetIds_;
+    int partInstance_ = 0;
+    int partInstances_ = 0;
+    QString letOriginScope() const;
     QMap<QString, int> occurrences_;
     QList<QPair<QString, QJsonValue>> duplicateIds_;
 
@@ -381,11 +384,12 @@ private:
         QMap<QString, QJsonValue> overrides;  // the enclosing use's let arguments
         int keyScopeSize = 0;
         int usePathSize = 0;
+        int partInstance = 0;
     };
     QVector<SavedPartState> partStates_;
     QMap<QString, QJsonValue> partOverrides_;
     void reserveElementIds(const QJsonValue& node);
-    void recordLetElements(const QJsonValue& node);
+    void recordLetElements(const QJsonValue& node, bool trackIds);
     void nameElement(QJsonObject& step, const QJsonObject& original, const QJsonObject& call);
     // Move the naming scope recordElementId() carried on the args into the
     // step: an `_id:` inside a part gets `idScope`, so its identity is
@@ -712,15 +716,21 @@ void Validator::reserveElementIds(const QJsonValue& node) {
     }
 }
 
+QString Validator::letOriginScope() const {
+    return partInstance_ == 0 ? QString() : QStringLiteral("part:") + QString::number(partInstance_);
+}
+
 // A call written in a let consumes its occurrence at declaration. The
 // substituted copies keep the original location and do not get new names.
-void Validator::recordLetElements(const QJsonValue& node) {
+void Validator::recordLetElements(const QJsonValue& node, bool trackIds) {
     if (node.isArray()) {
-        for (const auto& item : node.toArray()) recordLetElements(item);
+        for (const auto& item : node.toArray()) recordLetElements(item, trackIds);
     } else if (node.isObject()) {
         const auto object = node.toObject();
         const auto id = object.value(QStringLiteral("_id")).toObject();
-        if (!id.isEmpty()) letIdPositions_.insert(sourcePosition(id));
+        if (trackIds && !id.isEmpty()) {
+            letIdOrigins_.insert(letOriginScope() + QLatin1Char('\u0001') + sourcePosition(id));
+        }
         if (nodeType(node) == NodeKind::Call) {
             const auto position = sourcePosition(object);
             if (!position.isEmpty() && !letCalls_.contains(position)) {
@@ -728,7 +738,7 @@ void Validator::recordLetElements(const QJsonValue& node) {
                 ++occurrences_[object.value(QStringLiteral("name")).toString()];
             }
         }
-        for (const auto& item : object) recordLetElements(item);
+        for (const auto& item : object) recordLetElements(item, trackIds);
     }
 }
 
@@ -892,6 +902,8 @@ void Validator::enterPart(const QJsonObject& decl, const QJsonObject& use, const
     // body has arguments of its own and must not see or clobber them
     // (reference withPart keeps `overrides` per call).
     saved.overrides = partOverrides_;
+    saved.partInstance = partInstance_;
+    partInstance_ = ++partInstances_;
     partOverrides_.clear();
     const QJsonObject kwargs = use.value(QStringLiteral("kwargs")).toObject();
     for (const QString& name : kwargs.keys()) {
@@ -927,7 +939,7 @@ void Validator::declarePartLet(const QJsonObject& item, const QJsonObject& use) 
         // The use's argument takes the let's place; its elements draw under
         // the replaced let's key and are not counted in the body
         // (reference withPart: recordLetCalls + symbols.set).
-        recordLetElements(use.value(QStringLiteral("kwargs")).toObject().value(name));
+        recordLetElements(use.value(QStringLiteral("kwargs")).toObject().value(name), true);
         symbols_.insert(name, partOverrides_.value(name));
     }
 }
@@ -947,6 +959,7 @@ void Validator::leavePart() {
         else symbols_.insert(it.key(), it.value());
     }
     partOverrides_ = saved.overrides;
+    partInstance_ = saved.partInstance;
 }
 
 void Validator::applyIdScope(QJsonObject& step) {
@@ -965,15 +978,6 @@ void Validator::nameElement(QJsonObject& step, const QJsonObject& original, cons
     const QString occurrence = nextOccurrence(name);
     const QJsonValue idNode = call.value(QStringLiteral("kwargs")).toObject().value(QStringLiteral("_id"));
     const QString key = keyNameFor(occurrence, idNode, original);
-    if (!idNode.isUndefined()) {
-        for (const auto& u : usePath_) {
-            if (!u.second) {
-                pushDiag(QStringLiteral("S001"), original,
-                         QStringLiteral("an _id: inside a part needs an _id: on every use of that part"));
-                break;
-            }
-        }
-    }
     step.insert(QStringLiteral("occurrence"), occurrence);
     step.insert(QStringLiteral("keyName"), key);
     // In a part body, an element's step also carries its use path, for a host
@@ -996,14 +1000,28 @@ bool Validator::recordElementId(const QJsonValue& id, const QJsonValue& element,
     }
     const QString idStr = node.value(QStringLiteral("value")).toString();
     args.insert(QStringLiteral("_id"), idStr);
-    const auto position = sourcePosition(node);
-    if (letIdPositions_.contains(position)) {
-        if (usedLetIds_.contains(position)) {
-            pushDiag(QStringLiteral("S011"), at,
-                     QStringLiteral("_id: \"%1\" is in a 'let' value used more than once, so its uses would share one id").arg(idStr));
-            return false;
+    for (const auto& u : usePath_) {
+        if (!u.second) {
+            pushDiag(QStringLiteral("S001"), element,
+                     QStringLiteral("an _id: inside a part needs an _id: on every use of that part"));
+            break;
         }
-        usedLetIds_.insert(position);
+    }
+    const auto position = sourcePosition(node);
+    if (!position.isEmpty()) {
+        const QString topKey = QStringLiteral("\u0001") + position;
+        const QString scopedKey = letOriginScope() + QStringLiteral("\u0001") + position;
+        QString originKey;
+        if (letIdOrigins_.contains(scopedKey)) originKey = scopedKey;
+        else if (letIdOrigins_.contains(topKey)) originKey = topKey;
+        if (!originKey.isEmpty()) {
+            if (usedLetIds_.contains(originKey)) {
+                pushDiag(QStringLiteral("S011"), at,
+                         QStringLiteral("_id: \"%1\" is in a 'let' value used more than once, so its uses would share one id").arg(idStr));
+                return false;
+            }
+            usedLetIds_.insert(originKey);
+        }
     }
     // The naming scope travels with the args until the step exists
     // (applyIdScope), mirroring the reference's per-args element record.
@@ -1223,7 +1241,7 @@ QJsonValue Validator::substituteInternal(const QJsonValue& nodeVal, const QStrin
 }
 
 void Validator::bindVar(const QJsonObject& v) {
-    recordLetElements(v.value(QStringLiteral("expr")));
+    recordLetElements(v.value(QStringLiteral("expr")), true);
     const QString name = v.value(QStringLiteral("name")).toString();
     // Reference declareVar: substitute(clone(v.expr), [v.name]) — the clone
     // drops the parser's private keys before the symbol tree is stored.
@@ -1975,7 +1993,7 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
         step.insert(QStringLiteral("temp"), idx);
         if (starterHasInput && !isLegacy1x_) {
             step.insert(QStringLiteral("inlineStarter"), true);
-            step.insert(QStringLiteral("authoredInputs"), authoredInputs);
+            if (!authoredInputs.isEmpty()) step.insert(QStringLiteral("authoredInputs"), authoredInputs);
         }
         if (duplicateId) {
             step.insert(QStringLiteral("idDuplicate"), true);
