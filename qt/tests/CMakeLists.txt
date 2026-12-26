@@ -10,6 +10,10 @@ add_executable(test_graph_load test_graph_load.cpp)
 target_link_libraries(test_graph_load PRIVATE noisemaker-qt Qt6::Core)
 add_test(NAME test_graph_load COMMAND test_graph_load)
 
+add_executable(test_graph_resources test_graph_resources.cpp)
+target_link_libraries(test_graph_resources PRIVATE noisemaker-qt Qt6::Core)
+add_test(NAME test_graph_resources COMMAND test_graph_resources)
+
 add_executable(test_surface_diagnostics test_surface_diagnostics.cpp)
 target_link_libraries(test_surface_diagnostics PRIVATE noisemaker-qt Qt6::Core)
 add_test(NAME test_surface_diagnostics COMMAND test_surface_diagnostics)

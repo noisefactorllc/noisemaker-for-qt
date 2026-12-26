@@ -52,6 +52,7 @@ public:
     std::array<float, 128> waveform{};
 
     void setDeviceInventory(const QVector<AudioDevice>& devices);
+    void clearDeviceInventory();
     // Registers the independently analyzed channels of the default device
     // (1..32). Returns false for an invalid count or without a registry.
     bool registerDefaultChannels(int channelCount);

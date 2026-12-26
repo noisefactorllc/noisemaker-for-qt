@@ -19,6 +19,7 @@
 #include "agents.h"
 #include "frame_export.h"
 #include "graph.h"
+#include "graph_resources.h"
 #include "output_sink.h"
 #include "pingpong.h"
 #include "simulation_clock.h"
@@ -125,8 +126,7 @@ public:
     void render(const Graph& graph, double t, double presentationTimestamp);
     // reference Pipeline.compilePrograms(graph): compiles every pass's
     // program into the cache without rendering. A rejected program throws
-    // and the cache keeps only what compiled, so a failed recompile never
-    // evicts the accepted programs of the running graph.
+    // and releases its new shaders without evicting the running graph.
     void preparePrograms(const Graph& graph);
 
     // Selects how render() traces asyncInit overlays (OverlayTraceMode).
@@ -408,6 +408,7 @@ private:
     void activateGraphEdition(const Graph& graph);
     QString editionProgramCacheKey(const Pass& pass) const;
     const CompiledProgram& programFor(const Pass& pass);
+    void releaseProgram(const CompiledProgram& program);
     int probeColorBytesPerSample();
     bool applyMrtFormatBudgets(Graph& graph);
     QByteArray loadEffectSource(const Pass& pass) const;
@@ -464,6 +465,7 @@ private:
     bool m_warnedVolumeClamp = false;
     bool m_warnedMrtDemotion = false;
 
+    detail::GraphResources m_activeResources;
     QHash<QString, CompiledProgram> m_programs; // cache key -> compiled program
     std::unique_ptr<SurfaceCache> m_surfaces;   // texId -> GpuSurface registry
     QString m_currentRenderSurface;             // last graph.renderSurface seen by render()

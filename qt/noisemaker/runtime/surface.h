@@ -26,6 +26,35 @@ struct GpuSurface {
     QString format;
 };
 
+namespace detail {
+
+// Keep the accepted handles until a candidate frame succeeds. The hash is
+// implicitly shared until a write, and does not copy any texture storage.
+class SurfaceSwap {
+    using Cache = QHash<QString, GpuSurface>;
+    Cache previous;
+
+public:
+    void begin(const Cache& cache) { previous = cache; }
+
+    bool protects(const QString& key, const GpuSurface& surface) const {
+        const auto it = previous.constFind(key);
+        return it != previous.cend() && it->texture == surface.texture;
+    }
+
+    template<class Destroy>
+    void finish(Cache& cache, bool accepted, Destroy destroy) {
+        if (!accepted) previous.swap(cache);
+        for (auto it = previous.cbegin(); it != previous.cend(); ++it) {
+            const auto kept = cache.constFind(it.key());
+            if (kept == cache.cend() || kept->texture != it->texture) destroy(it.value());
+        }
+        previous.clear();
+    }
+};
+
+} // namespace detail
+
 // Resolves a TextureSpec dimension value against a screen size. Exact
 // rounding rules from reference/04-resources-pipeline.md §9
 // `resolveDimension`: floor for number/percent/param/scale, round for
@@ -123,6 +152,13 @@ public:
     }
 
 private:
+    friend class Backend;
+    detail::SurfaceSwap m_swap;
+    void beginSwap() { m_swap.begin(m_surfaces); }
+    void finishSwap(bool accepted);
+    void destroyRecord(const GpuSurface& surface);
+    void releaseSurface(const QString& key);
+
     struct ResolvedSpec {
         int width;
         int height;

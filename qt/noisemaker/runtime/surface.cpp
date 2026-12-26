@@ -431,30 +431,43 @@ GpuSurface& SurfaceCache::getOrCreate(const QString& cacheKey, const ResolvedSpe
         if (it->width == spec.width && it->height == spec.height && it->format == spec.format) {
             return it.value();
         }
-        if (it->fbo != 0) {
-            releaseDepthBuffer(it->fbo);
-            m_gl->glDeleteFramebuffers(1, &it->fbo);
-            it->fbo = 0;
-        }
-        if (it->texture != 0) {
-            const unsigned int oldTex = it->texture;
-            for (auto mrtIt = m_mrtFbos.begin(); mrtIt != m_mrtFbos.end(); ) {
-                if (mrtIt.key().contains(QStringLiteral(":%1,").arg(oldTex))) {
-                    unsigned int fbo = mrtIt.value();
-                    releaseDepthBuffer(fbo);
-                    m_gl->glDeleteFramebuffers(1, &fbo);
-                    mrtIt = m_mrtFbos.erase(mrtIt);
-                } else {
-                    ++mrtIt;
-                }
-            }
-            m_gl->glDeleteTextures(1, &it->texture);
-            it->texture = 0;
-        }
-        it.value() = createSurface(spec.width, spec.height, spec.format);
+        auto next = createSurface(spec.width, spec.height, spec.format);
+        if (!m_swap.protects(cacheKey, it.value())) destroyRecord(it.value());
+        it.value() = next;
         return it.value();
     }
     return *m_surfaces.insert(cacheKey, createSurface(spec.width, spec.height, spec.format));
+}
+
+void SurfaceCache::finishSwap(bool accepted) {
+    m_swap.finish(m_surfaces, accepted, [this](const GpuSurface& surface) { destroyRecord(surface); });
+}
+
+void SurfaceCache::releaseSurface(const QString& key) {
+    const auto it = m_surfaces.find(key);
+    if (it == m_surfaces.end()) return;
+    destroyRecord(it.value());
+    m_surfaces.erase(it);
+}
+
+void SurfaceCache::destroyRecord(const GpuSurface& surface) {
+    if (surface.fbo != 0) {
+        releaseDepthBuffer(surface.fbo);
+        m_gl->glDeleteFramebuffers(1, &surface.fbo);
+    }
+    if (surface.texture == 0) return;
+    const auto attachment = QStringLiteral(":%1,").arg(surface.texture);
+    for (auto it = m_mrtFbos.begin(); it != m_mrtFbos.end();) {
+        if (it.key().contains(attachment)) {
+            const unsigned int fbo = it.value();
+            releaseDepthBuffer(fbo);
+            m_gl->glDeleteFramebuffers(1, &fbo);
+            it = m_mrtFbos.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    m_gl->glDeleteTextures(1, &surface.texture);
 }
 
 GpuSurface& SurfaceCache::get(const Graph& graph, const QString& texId, QSize screenSize,
@@ -580,6 +593,7 @@ void SurfaceCache::releaseDepthBuffer(unsigned int fbo) {
 }
 
 void SurfaceCache::releaseAll() {
+    finishSwap(true);
     for (auto it = m_surfaces.begin(); it != m_surfaces.end(); ++it) {
         m_gl->glDeleteFramebuffers(1, &it->fbo);
         m_gl->glDeleteTextures(1, &it->texture);

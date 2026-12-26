@@ -60,6 +60,10 @@ void AudioState::setDeviceInventory(const QVector<AudioDevice>& devices) {
     m_deviceInventory = std::move(names);
 }
 
+void AudioState::clearDeviceInventory() {
+    m_deviceInventory.reset();
+}
+
 bool AudioState::registerDefaultChannels(int channelCount) {
     if (!m_registry || channelCount < 1 || channelCount > 32) return false;
     m_defaultConnected = true;

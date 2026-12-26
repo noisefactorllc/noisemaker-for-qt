@@ -1,4 +1,5 @@
 #include "pingpong.h"
+#include "graph_resources.h"
 #include "surface.h"
 #include <stdexcept>
 
@@ -33,6 +34,33 @@ QString physicalKeyB(const QString& bareName) {
 }
 
 } // namespace
+
+QSet<QString> detail::graphSurfaceKeys(const Graph& graph) {
+    const auto hazards = computeHazardSurfaces(graph);
+    QSet<QString> keys;
+    const auto add = [&](const QString& id) {
+        static const QRegularExpression mesh(QStringLiteral("^global_mesh\\d+_(positions|normals|uvs)$"));
+        if (id.isEmpty() || id == QStringLiteral("none") || mesh.match(id).hasMatch()) return;
+        const auto bare = stripGlobalPrefix(id);
+        if (hazards.contains(bare)) {
+            keys.insert(physicalKeyA(bare));
+            keys.insert(physicalKeyB(bare));
+        } else {
+            keys.insert(id);
+        }
+    };
+    for (auto it = graph.textures.cbegin(); it != graph.textures.cend(); ++it) add(it.key());
+    for (int i = 0; i < 8; ++i) {
+        add(QStringLiteral("global_o%1").arg(i));
+        add(QStringLiteral("global_geo%1").arg(i));
+        add(QStringLiteral("global_vol%1").arg(i));
+    }
+    for (const auto& pass : graph.passes) {
+        for (const auto& input : pass.inputs) add(input.toString());
+        for (const auto& output : pass.outputs) add(output.toString());
+    }
+    return keys;
+}
 
 static bool coversOutputs(const Pass& pass, const Graph& graph, QSize size, const QJsonObject& defaults) {
     if (!pass.viewport.isObject() || pass.clear || pass.outputs.isEmpty()) return true;

@@ -34,6 +34,7 @@
 #include <limits>
 #include <cstring>
 #include <stdexcept>
+#include <utility>
 
 namespace nm {
 
@@ -1415,13 +1416,9 @@ void Backend::releaseGl() {
         m_surfaces->releaseAll();
         m_surfaces.reset();
     }
-    for (auto it = m_programs.begin(); it != m_programs.end(); ++it) {
-        if (it->hasUbo) {
-            m_gl->glDeleteBuffers(1, &it->uboBuffer);
-        }
-        m_gl->glDeleteProgram(it->handle);
-    }
+    for (const auto& program : std::as_const(m_programs)) releaseProgram(program);
     m_programs.clear();
+    m_activeResources = {};
     m_maxTextureSize = 0;
     m_maxColorBytesPerSample = 0;
     m_warnedVolumeClamp = false;
@@ -1782,9 +1779,22 @@ void Backend::preparePrograms(const Graph& graph) {
         m_currentLegacy1x = prevLegacy;
     });
     activateGraphEdition(graph);
-    for (const Pass& pass : graph.passes) {
+    QSet<QString> added;
+    auto rollback = qScopeGuard([&] {
+        for (const auto& key : std::as_const(added)) releaseProgram(m_programs.take(key));
+    });
+    for (const auto& pass : graph.passes) {
+        const auto key = editionProgramCacheKey(pass);
+        if (m_programs.contains(key)) continue;
         programFor(pass);
+        added.insert(key);
     }
+    rollback.dismiss();
+}
+
+void Backend::releaseProgram(const CompiledProgram& program) {
+    if (program.hasUbo) m_gl->glDeleteBuffers(1, &program.uboBuffer);
+    m_gl->glDeleteProgram(program.handle);
 }
 
 const Backend::CompiledProgram& Backend::programFor(const Pass& pass) {
@@ -2880,6 +2890,37 @@ void Backend::renderInternal(
                    .arg(m_maxTextureSize);
         m_warnedVolumeClamp = true;
     }
+    // MRT inspection can compile shaders. Protect the accepted graph before
+    // that first allocation, and retire it only after a successful frame.
+    const auto next = detail::graphResources(effectiveGraph, [this](const Pass& pass) {
+        return editionProgramCacheKey(pass);
+    });
+    const bool swapping = m_activeResources.differsFrom(next);
+    const auto release = [this](const CompiledProgram& program) { releaseProgram(program); };
+    const auto previousOutput = m_currentRenderSurface;
+    const auto previousUniforms = m_mergedUniforms;
+    const auto previousPingpong = swapping ? m_pingpong : PingPongState{};
+    const auto previousClock = m_clock;
+    const auto previousSimulation = m_simulationGraph;
+    const auto previousTime = m_time;
+    const auto previousLastTime = m_lastTime;
+    const auto previousDelta = m_deltaTime;
+    const auto hadTime = m_hasTimeReference;
+    if (swapping) m_surfaces->beginSwap();
+    auto rollback = qScopeGuard([&] {
+        if (!swapping) return;
+        m_surfaces->finishSwap(false);
+        detail::retainPrograms(m_programs, m_activeResources.programs, release);
+        m_currentRenderSurface = previousOutput;
+        m_mergedUniforms = previousUniforms;
+        m_pingpong = previousPingpong;
+        m_clock = previousClock;
+        m_simulationGraph = previousSimulation;
+        m_time = previousTime;
+        m_lastTime = previousLastTime;
+        m_deltaTime = previousDelta;
+        m_hasTimeReference = hadTime;
+    });
     if (applyMrtFormatBudgets(effectiveGraph) && !m_warnedMrtDemotion) {
         qWarning().noquote()
             << QStringLiteral("nm::Backend: demoted trailing MRT attachments to fit the device's %1-byte color budget")
@@ -2954,6 +2995,15 @@ void Backend::renderInternal(
                 std::chrono::duration<double, std::milli>(now).count();
         }
         m_sinkManager.submit(*surface, *presentationTimestamp);
+    }
+    rollback.dismiss();
+    if (swapping) {
+        m_surfaces->finishSwap(true);
+        detail::retainPrograms(m_programs, next.programs, release);
+        m_activeResources.releaseReplacedSurfaces(next, [this](const QString& id) {
+            m_surfaces->releaseSurface(id);
+        });
+        m_activeResources = next;
     }
     ++m_frameIndex;
 }
