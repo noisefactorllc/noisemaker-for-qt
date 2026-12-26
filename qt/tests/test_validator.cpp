@@ -417,7 +417,77 @@ void testRandomCalls() {
         check(false, e.what());
     }
 
-    // 7. End-to-end compileGraphJson smoke check
+    // 7. Lets holding a picked effect (rules 1 and 2: uncounted bare name until an effect let or use arg holds it)
+    try {
+        const auto prog5 = [&](const QString& body) {
+            return validateSrc(QStringLiteral("search synth, filter, mixer\nseed 5\n")
+                               + body + QStringLiteral("\nrender(o0)\n"));
+        };
+        const auto planSeed = [](const QJsonObject& out, int planIndex) {
+            const QJsonObject plan = out.value(QStringLiteral("plans")).toArray().at(planIndex).toObject();
+            const QJsonArray chain = plan.value(QStringLiteral("type")).toString() == QStringLiteral("Branch")
+                ? plan.value(QStringLiteral("then")).toArray().at(0).toObject().value(QStringLiteral("chain")).toArray()
+                : plan.value(QStringLiteral("chain")).toArray();
+            return chain.at(0).toObject().value(QStringLiteral("args")).toObject().value(QStringLiteral("seed")).toDouble();
+        };
+
+        // A: picked effect called directly uses bare effect name and records no occurrence/keyName
+        const auto a = prog5(QStringLiteral("let bg = pick(gradient(), gradient())\nbg().write(o0)"));
+        check(diags(a).isEmpty() && planSeed(a, 0) == 95.0,
+              "picked effect let called directly draws under bare effect name (seed 95)");
+        const QJsonObject aStep = a.value(QStringLiteral("plans")).toArray().at(0).toObject()
+            .value(QStringLiteral("chain")).toArray().at(0).toObject();
+        check(!aStep.contains(QStringLiteral("occurrence")) && !aStep.contains(QStringLiteral("keyName")),
+              "picked effect let step records no occurrence or keyName");
+
+        // B: picked effect let does not consume an occurrence for later top-level calls
+        const auto b = prog5(QStringLiteral("let bg = pick(noise(), gradient())\nnoise().write(o0)"));
+        const QJsonObject bStep = b.value(QStringLiteral("plans")).toArray().at(0).toObject()
+            .value(QStringLiteral("chain")).toArray().at(0).toObject();
+        check(diags(b).isEmpty()
+                  && bStep.value(QStringLiteral("occurrence")).toString() == QStringLiteral("noise_1")
+                  && planSeed(b, 0) == 84.0,
+              "picked effect let leaves noise_1 unconsumed (seed 84)");
+
+        // C: later effect let aliasing picked let counts it under its own key while original keeps bare name
+        const auto c = prog5(QStringLiteral(
+            "let bg = pick(noise(), noise())\nlet g2 = bg\n"
+            "bg().write(o0)\ng2().write(o1)\nnoise().write(o2)"));
+        check(diags(c).isEmpty()
+                  && planSeed(c, 0) == 43.0
+                  && planSeed(c, 1) == 79.0
+                  && planSeed(c, 2) == 42.0,
+              "later effect let aliasing picked let gets own key while bg keeps bare name (43, 79, 42)");
+
+        // C2: later effect let calling picked let with override kwargs also counts it under its own key
+        const auto c2 = prog5(QStringLiteral(
+            "let bg = pick(noise(), noise())\nlet g2 = bg(octaves: 3)\n"
+            "bg().write(o0)\ng2().write(o1)\nnoise().write(o2)"));
+        check(diags(c2).isEmpty()
+                  && planSeed(c2, 0) == 43.0
+                  && planSeed(c2, 1) == 79.0
+                  && planSeed(c2, 2) == 42.0,
+              "later effect let calling picked let with kwargs gets own key while bg keeps bare name (43, 79, 42)");
+
+        // D: picked effect let inside a part draws under each use's scope with bare effect name
+        const auto d = prog5(QStringLiteral(
+            "part p { let h = pick(noise(), noise())\nh() }\n"
+            "use(p).write(o0)\nuse(p).write(o1)"));
+        check(diags(d).isEmpty() && planSeed(d, 0) == 16.0 && planSeed(d, 1) == 75.0,
+              "picked effect let inside part draws under each use scope with bare name (16, 75)");
+
+        // E: picked effect let passed as a use argument is counted under the replaced part let
+        const auto e = prog5(QStringLiteral(
+            "let bg = pick(noise(), noise())\n"
+            "part p { let h = gradient()\nh() }\n"
+            "use(p, h: bg).write(o0)\nnoise().write(o1)"));
+        check(diags(e).isEmpty() && planSeed(e, 0) == 84.0 && planSeed(e, 1) == 84.0,
+              "picked effect let passed as use argument counts under replaced part let (84, 84)");
+    } catch (const std::exception& e) {
+        check(false, e.what());
+    }
+
+    // 8. End-to-end compileGraphJson smoke check
     try {
         const auto graph = nm::compileGraphJson(QStringLiteral(
             "search synth\nseed 5\nnoise(scaleX: rand(1, 50), octaves: randInt(1, 6)).write(o0)\nrender(o0)\n"),

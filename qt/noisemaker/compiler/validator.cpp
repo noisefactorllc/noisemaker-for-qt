@@ -208,13 +208,30 @@ bool isTruthy(const QJsonValue& v) {
     return false;
 }
 
+QJsonValue stripTransientCallMarks(const QJsonValue& value) {
+    if (value.isArray()) {
+        QJsonArray result;
+        for (const auto& child : value.toArray()) result.append(stripTransientCallMarks(child));
+        return result;
+    }
+    if (!value.isObject()) return value;
+    QJsonObject result = value.toObject();
+    result.remove(QStringLiteral("_letCallName"));
+    for (auto it = result.begin(); it != result.end(); ++it) {
+        if (it.value().isObject() || it.value().isArray()) it.value() = stripTransientCallMarks(it.value());
+    }
+    return result;
+}
+
 QJsonValue cloneCompilerNode(const QJsonValue& node) {
     if (!node.isObject() && !node.isArray()) return node;
     // Reference clone() performs a JSON round trip, unlike object spread, and
     // restores a negative zero's sign. Qt stores an integral double as an
     // integer in QJsonValue, so the copy holds +0; the reference's serialized
-    // plan prints that zero as 0.
-    const QJsonArray wrapped{stripPrivateCompilerKeys(node)};
+    // plan prints that zero as 0. Non-enumerable call-site markers (such as
+    // _letCallName) are dropped across the clone just as JSON serialization
+    // drops them in the reference.
+    const QJsonArray wrapped{stripTransientCallMarks(stripPrivateCompilerKeys(node))};
     return QJsonDocument::fromJson(QJsonDocument(wrapped).toJson(QJsonDocument::Compact)).array().at(0);
 }
 
@@ -492,11 +509,8 @@ private:
     QSet<QString> seenElementIds_;
     QSet<QString> authoredIds_, claimedNames_, givenNames_;
     QSet<QString> letIdOrigins_, usedLetIds_;
-    struct LetDraw {
-        QString key, occurrence;
-        int partInstance = 0;
-    };
-    QMap<QString, LetDraw> letDraws_;  // declaration site -> name and scope
+    QSet<QString> letCallPositions_;
+    QString lastBindLetKey_;
     QMap<QString, int> letDeclarations_;
     int partInstance_ = 0;
     int partInstances_ = 0;
@@ -538,22 +552,28 @@ private:
         QMap<QString, QJsonValue> shadowed;  // name -> previous symbol (Undefined when absent)
         QMap<QString, bool> shadowedRandomLets;
         QMap<QString, QJsonValue> overrides;  // the enclosing use's let arguments
+        QMap<QString, QJsonValue> overrideWritten;
         QSet<QString> overrideRandomLets;
         QStringList keyScope;
         QString partScope;
         std::optional<uint32_t> scopeSeed;
         int ifCount = 0;
-        QMap<QString, LetDraw> letDraws;
         QMap<QString, int> letDeclarations;
         int usePathSize = 0;
         int partInstance = 0;
     };
     QVector<SavedPartState> partStates_;
     QMap<QString, QJsonValue> partOverrides_;
+    QMap<QString, QJsonValue> partOverrideWritten_;
     QSet<QString> partOverrideRandomLets_;
     void reserveElementIds(const QJsonValue& node);
-    void recordLetElements(const QJsonValue& node, const QString& letKey);
-    void nameElement(QJsonObject& step, const QJsonObject& original, const QJsonObject& call);
+    void recordLetCallPositions(const QJsonValue& node);
+    void recordLetIdOrigins(const QJsonValue& node);
+    QString opNameOf(const QJsonObject& call) const;
+    void markEffectValuesOfCall(QJsonObject& call);
+    void markLetValue(QJsonValue& node);
+    void markLetElements(QJsonValue& node, const QString& letKey, int partInst);
+    void nameElement(QJsonObject& step, const QJsonObject& original, const QJsonObject& call, bool heldByLet);
     // Move the naming scope recordElementId() carried on the args into the
     // step: an `_id:` inside a part gets `idScope`, so its identity is
     // `<use path>/id` (reference settleElementIds).
@@ -850,6 +870,19 @@ bool Validator::canResolveOpName(const QString& name) {
     return false;
 }
 
+void copyLetMarks(const QJsonObject& from, QJsonObject& to) {
+    static const QStringList kMarks = {
+        QStringLiteral("_letKey"),
+        QStringLiteral("_letOccurrence"),
+        QStringLiteral("_letPartInstance"),
+        QStringLiteral("_letCounted"),
+        QStringLiteral("_heldByLet"),
+    };
+    for (const QString& mark : kMarks) {
+        if (from.contains(mark)) to.insert(mark, from.value(mark));
+    }
+}
+
 QJsonValue dropCallMarks(const QJsonValue& value) {
     if (value.isArray()) {
         QJsonArray result;
@@ -858,7 +891,13 @@ QJsonValue dropCallMarks(const QJsonValue& value) {
     }
     if (!value.isObject()) return value;
     QJsonObject result = value.toObject();
-    if (nodeType(value) == NodeKind::Call) result.remove(QStringLiteral("positionalsByIndex"));
+    result.remove(QStringLiteral("positionalsByIndex"));
+    result.remove(QStringLiteral("_letKey"));
+    result.remove(QStringLiteral("_letOccurrence"));
+    result.remove(QStringLiteral("_letPartInstance"));
+    result.remove(QStringLiteral("_letCounted"));
+    result.remove(QStringLiteral("_heldByLet"));
+    result.remove(QStringLiteral("_letCallName"));
     for (auto it = result.begin(); it != result.end(); ++it) it.value() = dropCallMarks(it.value());
     return result;
 }
@@ -936,11 +975,24 @@ bool Validator::letIdOriginKnown(const QString& position) const {
     return false;
 }
 
-// A call written in a let consumes its occurrence at declaration. The
-// substituted copies keep the original location and do not get new names.
-void Validator::recordLetElements(const QJsonValue& node, const QString& letKey) {
+void Validator::recordLetCallPositions(const QJsonValue& node) {
     if (node.isArray()) {
-        for (const auto& item : node.toArray()) recordLetElements(item, letKey);
+        for (const auto& item : node.toArray()) recordLetCallPositions(item);
+    } else if (node.isObject()) {
+        const auto object = node.toObject();
+        if (nodeType(node) == NodeKind::Call) {
+            const auto position = sourcePosition(object);
+            if (!position.isEmpty()) letCallPositions_.insert(position);
+        }
+        for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
+            if (it.value().isObject() || it.value().isArray()) recordLetCallPositions(it.value());
+        }
+    }
+}
+
+void Validator::recordLetIdOrigins(const QJsonValue& node) {
+    if (node.isArray()) {
+        for (const auto& item : node.toArray()) recordLetIdOrigins(item);
     } else if (node.isObject()) {
         const auto object = node.toObject();
         const auto id = object.value(QStringLiteral("_id")).toObject();
@@ -950,17 +1002,181 @@ void Validator::recordLetElements(const QJsonValue& node, const QString& letKey)
                 letIdOrigins_.insert(letOriginScope() + QLatin1Char('\u0001') + position);
             }
         }
-        if (nodeType(node) == NodeKind::Call) {
-            const auto position = sourcePosition(object);
-            if (!position.isEmpty() && !letDraws_.contains(position)) {
-                const QString occurrence = nextOccurrence(object.value(QStringLiteral("name")).toString());
-                letDraws_.insert(position, {letKey, occurrence, partInstance_});
+        for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
+            if (it.value().isObject() || it.value().isArray()) recordLetIdOrigins(it.value());
+        }
+    }
+}
+
+QString Validator::opNameOf(const QJsonObject& call) const {
+    const QJsonValue callNs = call.value(QStringLiteral("namespace"));
+    QStringList searchOrder = programSearchOrder_;
+    if (callNs.isObject() && callNs.toObject().value(QStringLiteral("searchOrder")).isArray()) {
+        searchOrder.clear();
+        for (const QJsonValue& v : callNs.toObject().value(QStringLiteral("searchOrder")).toArray()) {
+            searchOrder.append(v.toString());
+        }
+    }
+    const QString bare = call.value(QStringLiteral("name")).toString();
+    QStringList candidates;
+    if (callNs.isObject() && isTruthy(callNs.toObject().value(QStringLiteral("resolved")))) {
+        candidates.append(callNs.toObject().value(QStringLiteral("resolved")).toString() + QLatin1Char('.') + bare);
+    }
+    for (const QString& ns : searchOrder) candidates.append(ns + QLatin1Char('.') + bare);
+    for (const QString& candidate : candidates) {
+        if (!candidate.isEmpty() && reg_.getOp(candidate) != nullptr) return candidate;
+    }
+    return QString();
+}
+
+void Validator::markEffectValuesOfCall(QJsonObject& call) {
+    const QString opName = opNameOf(call);
+    const OpSpec* spec = opName.isEmpty() ? nullptr : reg_.getOp(opName);
+    if (spec == nullptr) return;
+
+    const bool hasKw = call.contains(QStringLiteral("kwargs"));
+    QJsonObject kw = hasKw ? call.value(QStringLiteral("kwargs")).toObject() : QJsonObject();
+    QJsonArray callArgs = call.value(QStringLiteral("args")).toArray();
+    const QJsonObject aliases = reg_.getParamAliases(opName);
+    const QStringList aliasOrder = aliases.isEmpty() ? QStringList{} : reg_.paramAliasOrder(opName);
+
+    // Map canonical parameter name -> actual key written in kw (either itself or an alias).
+    QMap<QString, QString> kwSourceKey;
+    if (hasKw) {
+        for (auto it = kw.constBegin(); it != kw.constEnd(); ++it) {
+            kwSourceKey.insert(it.key(), it.key());
+        }
+        for (const QString& oldName : aliasOrder) {
+            const QString newName = aliases.value(oldName).toString();
+            if (kw.contains(oldName) && !kwSourceKey.contains(newName)) {
+                kwSourceKey.insert(newName, oldName);
             }
         }
-        // Nested argument calls draw under the argument, not the declaration.
-        for (auto it = object.begin(); it != object.end(); ++it) {
-            recordLetElements(it.value(), it.key() == QStringLiteral("chain") ? letKey : QString());
+    }
+
+    int posCursor = 0;
+    const bool byIndex = !hasKw || call.contains(QStringLiteral("positionalsByIndex"));
+    const QJsonValue limit = call.value(QStringLiteral("positionalsByIndex")).toObject().value(QStringLiteral("colorSplatLimit"));
+    const int colorSplatLimit = limit.isUndefined() ? std::numeric_limits<int>::max() : limit.toInt();
+    QSet<QString> splatted;
+    bool argsChanged = false;
+    bool kwChanged = false;
+
+    const auto isEffectValue = [this](const QJsonValue& val) {
+        const QString vt = nodeType(val);
+        if (vt != NodeKind::Call && vt != NodeKind::Chain) return false;
+        if (isVectorCall(val)) return false;
+        if (!callToSurface(val).isUndefined()) return false;
+        const QJsonValue head = (vt == NodeKind::Chain)
+            ? val.toObject().value(QStringLiteral("chain")).toArray().first()
+            : val;
+        return nodeType(head) == NodeKind::Call && !head.toObject().value(QStringLiteral("name")).toString().isEmpty();
+    };
+
+    for (int i = 0; i < spec->args.size(); ++i) {
+        const ParamDef& def = spec->args.at(i);
+        if (byIndex) posCursor = i;
+        const bool fromKeyword = hasKw && kwSourceKey.contains(def.name);
+        if (posCursor < colorSplatLimit && posCursor < callArgs.size()
+            && def.type != QStringLiteral("color") && def.name == QStringLiteral("r")
+            && i + 2 < spec->args.size() && spec->args.at(i + 1).name == QStringLiteral("g")
+            && spec->args.at(i + 2).name == QStringLiteral("b")) {
+            if (nodeType(callArgs.at(posCursor)) == NodeKind::Color) {
+                ++posCursor;
+                splatted.insert(def.name);
+                splatted.insert(spec->args.at(i + 1).name);
+                splatted.insert(spec->args.at(i + 2).name);
+            }
         }
+        if (!fromKeyword && splatted.contains(def.name)) continue;
+
+        if (fromKeyword) {
+            const QString actualKey = kwSourceKey.value(def.name);
+            QJsonValue val = kw.value(actualKey);
+            if (def.type == QStringLiteral("surface") && isEffectValue(val)) {
+                markLetValue(val);
+                kw.insert(actualKey, val);
+                kwChanged = true;
+            }
+        } else if (posCursor < callArgs.size()) {
+            const int idx = posCursor++;
+            QJsonValue val = callArgs.at(idx);
+            if (def.type == QStringLiteral("surface") && isEffectValue(val)) {
+                markLetValue(val);
+                callArgs.replace(idx, val);
+                argsChanged = true;
+            }
+        }
+    }
+
+    if (argsChanged) call.insert(QStringLiteral("args"), callArgs);
+    if (kwChanged) call.insert(QStringLiteral("kwargs"), kw);
+}
+
+void Validator::markLetValue(QJsonValue& node) {
+    const QString t = nodeType(node);
+    if (t == NodeKind::Chain) {
+        QJsonObject obj = node.toObject();
+        QJsonArray chain = obj.value(QStringLiteral("chain")).toArray();
+        for (int i = 0; i < chain.size(); ++i) {
+            if (nodeType(chain.at(i)) != NodeKind::Call) continue;
+            QJsonObject c = chain.at(i).toObject();
+            if (!c.value(QStringLiteral("_letCounted")).toBool() && !c.contains(QStringLiteral("_letKey"))) {
+                c.insert(QStringLiteral("_letCounted"), true);
+                c.insert(QStringLiteral("_heldByLet"), true);
+                (void)nextOccurrence(c.value(QStringLiteral("name")).toString());
+            }
+            markEffectValuesOfCall(c);
+            chain.replace(i, c);
+        }
+        obj.insert(QStringLiteral("chain"), chain);
+        node = obj;
+    } else if (t == NodeKind::Call) {
+        QJsonObject c = node.toObject();
+        if (!c.value(QStringLiteral("_letCounted")).toBool() && !c.contains(QStringLiteral("_letKey"))) {
+            c.insert(QStringLiteral("_letCounted"), true);
+            c.insert(QStringLiteral("_heldByLet"), true);
+            (void)nextOccurrence(c.value(QStringLiteral("name")).toString());
+        }
+        markEffectValuesOfCall(c);
+        node = c;
+    }
+}
+
+// Count and mark the elements held directly by an effect `let`, and count any
+// unmarked surface-argument calls beneath them (reference markLetElements).
+void Validator::markLetElements(QJsonValue& node, const QString& letKey, int partInst) {
+    auto markOne = [&](QJsonObject& c) {
+        if (!c.contains(QStringLiteral("_letKey"))) {
+            c.insert(QStringLiteral("_letKey"), letKey);
+            c.insert(QStringLiteral("_letOccurrence"), nextOccurrence(c.value(QStringLiteral("name")).toString()));
+            c.insert(QStringLiteral("_letPartInstance"), partInst);
+            c.insert(QStringLiteral("_heldByLet"), true);
+            c.remove(QStringLiteral("_letCallName"));
+        } else if (c.contains(QStringLiteral("_letCallName"))) {
+            c.insert(QStringLiteral("_letKey"), letKey);
+            c.insert(QStringLiteral("_letPartInstance"), partInst);
+            c.insert(QStringLiteral("_heldByLet"), true);
+            c.remove(QStringLiteral("_letCallName"));
+        }
+        markEffectValuesOfCall(c);
+    };
+    const QString t = nodeType(node);
+    if (t == NodeKind::Chain) {
+        QJsonObject obj = node.toObject();
+        QJsonArray chain = obj.value(QStringLiteral("chain")).toArray();
+        for (int i = 0; i < chain.size(); ++i) {
+            if (nodeType(chain.at(i)) != NodeKind::Call) continue;
+            QJsonObject c = chain.at(i).toObject();
+            markOne(c);
+            chain.replace(i, c);
+        }
+        obj.insert(QStringLiteral("chain"), chain);
+        node = obj;
+    } else if (t == NodeKind::Call) {
+        QJsonObject c = node.toObject();
+        markOne(c);
+        node = c;
     }
 }
 
@@ -1150,17 +1366,18 @@ void Validator::enterPart(const QJsonObject& decl, const QJsonObject& use, const
     saved.partScope = partScope_;
     saved.scopeSeed = scopeSeed_;
     saved.ifCount = ifCount_;
-    saved.letDraws = letDraws_;
     saved.letDeclarations = letDeclarations_;
     saved.usePathSize = usePath_.size();
     // The use's arguments replace this part's lets; a use nested inside the
     // body has arguments of its own and must not see or clobber them
     // (reference withPart keeps `overrides` per call).
     saved.overrides = partOverrides_;
+    saved.overrideWritten = partOverrideWritten_;
     saved.overrideRandomLets = partOverrideRandomLets_;
     saved.partInstance = partInstance_;
     partInstance_ = ++partInstances_;
     partOverrides_.clear();
+    partOverrideWritten_.clear();
     partOverrideRandomLets_.clear();
     const QSet<QString> outerRandomLets = randomLets_;
     const QJsonObject kwargs = use.value(QStringLiteral("kwargs")).toObject();
@@ -1178,6 +1395,7 @@ void Validator::enterPart(const QJsonObject& decl, const QJsonObject& use, const
         }
         if (!resolved.isUndefined()) {
             partOverrides_.insert(name, resolved);
+            partOverrideWritten_.insert(name, writtenVal);
             if (isRandomOverride) partOverrideRandomLets_.insert(name);
         }
     }
@@ -1215,13 +1433,45 @@ void Validator::declarePartLet(const QJsonObject& item) {
     bindVar(item);
     const QString name = item.value(QStringLiteral("name")).toString();
     if (partOverrides_.contains(name)) {
-        // The use's argument takes the let's place; its elements draw under
-        // the replaced let's key and are not counted in the body
-        // (reference withPart: recordLetCalls + symbols.set).
-        const QString letKey = (keyScope_ + QStringList{QStringLiteral("let:") + name}).join(QLatin1Char('/'));
-        QScopedValueRollback<QMap<QString, int>> restore(occurrences_, {});
-        recordLetElements(partOverrides_.value(name), letKey);
-        symbols_.insert(name, partOverrides_.value(name));
+        // The use's argument takes the let's place; its unmarked elements draw
+        // under the replaced let's key and are counted locally so they do not
+        // consume the part body's occurrences (reference withPart).
+        recordLetCallPositions(partOverrideWritten_.value(name));
+        QJsonValue value = cloneCompilerNode(partOverrides_.value(name));
+        const QString vt = nodeType(value);
+        if (vt == NodeKind::Chain || vt == NodeKind::Call) {
+            const QString letKey = lastBindLetKey_.isEmpty()
+                ? draws::joinKey(keyScope_ + QStringList{letKeyOf(name, QStringLiteral("effect"))})
+                : lastBindLetKey_;
+            QMap<QString, int> counts;
+            auto markOverrideCall = [&](QJsonObject& c) {
+                if (c.contains(QStringLiteral("_letKey"))) return;
+                const QString cname = c.value(QStringLiteral("name")).toString();
+                const int n = ++counts[cname];
+                c.insert(QStringLiteral("_letKey"), letKey);
+                c.insert(QStringLiteral("_letOccurrence"), cname + QLatin1Char('_') + QString::number(n));
+                c.insert(QStringLiteral("_letPartInstance"), partInstance_);
+                c.insert(QStringLiteral("_heldByLet"), true);
+            };
+            if (vt == NodeKind::Chain) {
+                QJsonObject obj = value.toObject();
+                QJsonArray chain = obj.value(QStringLiteral("chain")).toArray();
+                for (int i = 0; i < chain.size(); ++i) {
+                    if (nodeType(chain.at(i)) != NodeKind::Call) continue;
+                    QJsonObject c = chain.at(i).toObject();
+                    markOverrideCall(c);
+                    chain.replace(i, c);
+                }
+                obj.insert(QStringLiteral("chain"), chain);
+                value = obj;
+            } else {
+                QJsonObject c = value.toObject();
+                markOverrideCall(c);
+                value = c;
+            }
+            recordLetIdOrigins(value);
+        }
+        symbols_.insert(name, value);
         if (partOverrideRandomLets_.contains(name)) randomLets_.insert(name);
         else randomLets_.remove(name);
     }
@@ -1236,7 +1486,6 @@ void Validator::leavePart() {
     partScope_ = saved.partScope;
     scopeSeed_ = saved.scopeSeed;
     ifCount_ = saved.ifCount;
-    letDraws_ = saved.letDraws;
     letDeclarations_ = saved.letDeclarations;
     authoredIds_ = saved.authoredIds;
     claimedNames_ = saved.claimedNames;
@@ -1249,6 +1498,7 @@ void Validator::leavePart() {
         else randomLets_.remove(it.key());
     }
     partOverrides_ = saved.overrides;
+    partOverrideWritten_ = saved.overrideWritten;
     partOverrideRandomLets_ = saved.overrideRandomLets;
     partInstance_ = saved.partInstance;
 }
@@ -1262,9 +1512,8 @@ void Validator::applyIdScope(QJsonObject& step) {
     if (!scope.isEmpty()) step.insert(QStringLiteral("idScope"), scope);
 }
 
-void Validator::nameElement(QJsonObject& step, const QJsonObject& original, const QJsonObject& call) {
-    const QString written = original.value(QStringLiteral("name")).toString();
-    if (letDraws_.contains(sourcePosition(original)) || nodeType(symbols_.value(written)) == NodeKind::Call) return;
+void Validator::nameElement(QJsonObject& step, const QJsonObject& original, const QJsonObject& call, bool heldByLet) {
+    if (heldByLet) return;
     const QString name = call.value(QStringLiteral("name")).toString();
     const QString occurrence = nextOccurrence(name);
     const QJsonValue idNode = call.value(QStringLiteral("kwargs")).toObject().value(QStringLiteral("_id"));
@@ -1349,16 +1598,6 @@ QJsonValue Validator::resolveCall(QJsonObject call) {
     }
     if (vt == NodeKind::Call) {
         const QJsonObject valObj = val.toObject();
-        const QString declaration = sourcePosition(valObj);
-        const QString position = sourcePosition(call);
-        if (!position.isEmpty() && letDraws_.contains(declaration)) {
-            // A call written in a new let owns its scope. It takes only
-            // the earlier call's occurrence, just as markLetElements does.
-            const auto origin = letDraws_.value(declaration);
-            auto& binding = letDraws_[position];
-            if (binding.key.isEmpty()) binding = origin;
-            else binding.occurrence = origin.occurrence;
-        }
         QJsonArray mergedArgs = valObj.value(QStringLiteral("args")).toArray();
         for (const QJsonValue& a : call.value(QStringLiteral("args")).toArray()) mergedArgs.append(a); // APPEND
         QJsonObject mergedKw;
@@ -1389,6 +1628,9 @@ QJsonValue Validator::resolveCall(QJsonObject call) {
                 : static_cast<int>(mergedArgs.size());
             merged.insert(QStringLiteral("positionalsByIndex"), QJsonObject{{QStringLiteral("colorSplatLimit"), limit}});
         }
+        copyLetMarks(valObj, merged);
+        merged.insert(QStringLiteral("_letCallName"), name);
+        merged.insert(QStringLiteral("_heldByLet"), true);
         const QJsonValue loc = call.contains(QStringLiteral("loc")) ? call.value(QStringLiteral("loc")) : valObj.value(QStringLiteral("loc"));
         if (!loc.isUndefined()) merged.insert(QStringLiteral("loc"), loc);
         if (haveKw) merged.insert(QStringLiteral("kwargs"), mergedKw);
@@ -1566,6 +1808,10 @@ QJsonValue Validator::substituteInternal(const QJsonValue& nodeVal, const QStrin
         mappedCall.insert(QStringLiteral("namespace"), node.value(QStringLiteral("namespace")));
         mappedCall.insert(QStringLiteral("_kwargOrder"), node.value(QStringLiteral("_kwargOrder")));
         if (node.contains(QStringLiteral("positionalsByIndex"))) mappedCall.insert(QStringLiteral("positionalsByIndex"), node.value(QStringLiteral("positionalsByIndex")));
+        copyLetMarks(node, mappedCall);
+        if (!resolving.isEmpty() || node.value(QStringLiteral("_heldByLet")).toBool()) {
+            mappedCall.insert(QStringLiteral("_heldByLet"), true);
+        }
         if (node.contains(QStringLiteral("kwargs"))) {
             QJsonObject kw;
             const QJsonObject srcKw = node.value(QStringLiteral("kwargs")).toObject();
@@ -1958,17 +2204,12 @@ QJsonValue Validator::resolveRandomAt(const QJsonValue& node, const QString& key
 }
 
 void Validator::bindVar(const QJsonObject& v) {
+    lastBindLetKey_.clear();
     const QString name = v.value(QStringLiteral("name")).toString();
     const QJsonValue written = v.value(QStringLiteral("expr"));
+    recordLetCallPositions(written);
     const QSet<QString> outerRandomLets = randomLets_;
     bool isRandomLet = false;
-    QString letKey;
-    const bool writtenEffect = (nodeType(written) == NodeKind::Call || nodeType(written) == NodeKind::Chain)
-        && !isVectorCall(written);
-    if (writtenEffect) {
-        letKey = draws::joinKey(keyScope_ + QStringList{letKeyOf(name, QStringLiteral("effect"))});
-    }
-    recordLetElements(written, letKey);
     // Reference declareVar: substitute(clone(v.expr), [v.name]) — the clone
     // drops the parser's private keys before the symbol tree is stored.
     QJsonValue expr = substitute(cloneCompilerNode(written), {name});
@@ -1977,9 +2218,9 @@ void Validator::bindVar(const QJsonObject& v) {
             pushDiag(QStringLiteral("S013"), v,
                      QStringLiteral("Random calls in an effect held by a let are not supported yet: '%1'").arg(name));
         }
-        if (!writtenEffect) {
-            (void)letKeyOf(name, QStringLiteral("effect"));
-        }
+        const QString letKey = draws::joinKey(keyScope_ + QStringList{letKeyOf(name, QStringLiteral("effect"))});
+        lastBindLetKey_ = letKey;
+        markLetElements(expr, letKey, partInstance_);
     } else if (containsRandom(expr)) {
         const QJsonValue resolved = resolveRandomAt(expr, letKeyOf(name, QStringLiteral("value")));
         if (resolved.isUndefined()) return;
@@ -1989,6 +2230,7 @@ void Validator::bindVar(const QJsonObject& v) {
                && outerRandomLets.contains(written.toObject().value(QStringLiteral("name")).toString())) {
         isRandomLet = true;
     }
+    recordLetIdOrigins(expr);
     if (isStarterChain(expr)) {
         const QJsonValue head = firstChainCall(expr);
         if (!head.isUndefined()) pushDiag(QStringLiteral("S006"), head);
@@ -2736,7 +2978,10 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
 
         QJsonObject step;
         step.insert(QStringLiteral("op"), opName);
-        nameElement(step, original, call);
+        const bool heldByLet = original.value(QStringLiteral("_heldByLet")).toBool()
+            || call.value(QStringLiteral("_heldByLet")).toBool()
+            || letCallPositions_.contains(sourcePosition(original));
+        nameElement(step, original, call, heldByLet);
         // Effects moved by migration-entries.js revision 2 still draw under
         // their first name (drawKeyEffectName).
         QString drawOp = opName;
@@ -2747,23 +2992,30 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
         }
         const auto seed = localSeed(call, original);
         QScopedValueRollback<std::optional<uint32_t>> restoreSeed(scopeSeed_);
-        const auto binding = letDraws_.value(sourcePosition(original));
+        const QString letKeyVal = call.value(QStringLiteral("_letKey")).toString();
+        const QString letOcc = call.value(QStringLiteral("_letOccurrence")).toString();
+        const int letPartInst = call.value(QStringLiteral("_letPartInstance")).toInt(partInstance_);
         QString elementKey;
         if (seed) {
             scopeSeed_ = seed;
             elementKey = drawOp;
-        } else if (!binding.key.isEmpty()) {
-            QString key = binding.key;
-            if (binding.partInstance != partInstance_) {
+        } else if (!letKeyVal.isEmpty()) {
+            QString key = letKeyVal;
+            if (letPartInst != partInstance_) {
                 key = draws::joinKey({partScope_, QStringLiteral("outer"), key});
             }
             const auto id = literalElementId(call.value(QStringLiteral("kwargs")).toObject().value(QStringLiteral("_id")));
-            elementKey = key + QLatin1Char('/') + drawOp + QLatin1Char('@') + (id.isEmpty() ? binding.occurrence : id);
+            const QString elemName = id.isEmpty()
+                ? (letOcc.isEmpty() ? call.value(QStringLiteral("name")).toString() : letOcc)
+                : id;
+            elementKey = key + QLatin1Char('/') + drawOp + QLatin1Char('@') + elemName;
         } else if (!valueKey_.isEmpty()) {
             elementKey = valueKey_ + QStringLiteral("/e:") + drawOp;
         } else {
-            const QString name = step.value(QStringLiteral("keyName")).toString();
-            elementKey = (keyScope_ + QStringList{drawOp + QLatin1Char('@') + name}).join(QLatin1Char('/'));
+            const QString name = heldByLet
+                ? (letOcc.isEmpty() ? call.value(QStringLiteral("name")).toString() : letOcc)
+                : step.value(QStringLiteral("keyName")).toString();
+            elementKey = draws::joinKey(keyScope_ + QStringList{drawOp + QLatin1Char('@') + name});
         }
         QJsonObject args;
         if (seed) args.insert(QStringLiteral("_seed"), static_cast<qint64>(*seed));
