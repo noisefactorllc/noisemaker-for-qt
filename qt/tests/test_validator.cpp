@@ -1863,6 +1863,298 @@ int main(int argc, char** argv) {
               "a program without a seed directive carries no draws field");
     }
 
+    // ==================================================================
+    // let element naming, _id / S014 collisions, S010/S011 ownership,
+    // non-Call argument chains, and recursive let stack-depth guard.
+    // Expected seeds and diagnostics come from the pinned reference engine.
+    // ==================================================================
+    {
+        auto collectSeeds = [](const QJsonObject& out) {
+            QVector<double> seeds;
+            std::function<void(const QJsonValue&)> walk = [&](const QJsonValue& node) {
+                if (node.isArray()) {
+                    for (const QJsonValue& item : node.toArray()) walk(item);
+                    return;
+                }
+                if (!node.isObject()) return;
+                const QJsonObject obj = node.toObject();
+                if (obj.value(QStringLiteral("chain")).isArray()) {
+                    for (const QJsonValue& sv : obj.value(QStringLiteral("chain")).toArray()) {
+                        const QJsonObject a = sv.toObject().value(QStringLiteral("args")).toObject();
+                        if (a.value(QStringLiteral("seed")).isDouble()) {
+                            seeds.append(a.value(QStringLiteral("seed")).toDouble());
+                        }
+                    }
+                }
+                for (const QString& key : {QStringLiteral("then"), QStringLiteral("elif"),
+                                           QStringLiteral("else"), QStringLiteral("body")}) {
+                    if (obj.contains(key)) walk(obj.value(key));
+                }
+            };
+            walk(out.value(QStringLiteral("plans")));
+            return seeds;
+        };
+
+        auto hasLeakedCompilerMark = [](const QJsonValue& root) {
+            static const QSet<QString> kForbidden = {
+                QStringLiteral("_letKey"), QStringLiteral("_letOccurrence"), QStringLiteral("_letName"),
+                QStringLiteral("_letPartInstance"), QStringLiteral("_letCounted"), QStringLiteral("_heldByLet"),
+                QStringLiteral("_letCallName"), QStringLiteral("_letIdOrigin"), QStringLiteral("_idScope"),
+            };
+            bool leaked = false;
+            std::function<void(const QJsonValue&)> walk = [&](const QJsonValue& v) {
+                if (leaked) return;
+                if (v.isArray()) {
+                    for (const QJsonValue& item : v.toArray()) walk(item);
+                    return;
+                }
+                if (!v.isObject()) return;
+                const QJsonObject obj = v.toObject();
+                for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+                    if (kForbidden.contains(it.key())) {
+                        leaked = true;
+                        return;
+                    }
+                    walk(it.value());
+                }
+            };
+            walk(root);
+            return leaked;
+        };
+
+        // Call-site _id colliding with a let's own element name emits S014 and primes the key.
+        {
+            const QJsonObject out = validateSrc(QStringLiteral(
+                "search synth\nseed 5\nlet x = noise()\nx(_id: \"noise_1\").write(o0)\nrender(o0)\n"));
+            const QJsonArray ds = diags(out);
+            check(ds.size() == 1
+                      && ds.at(0).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S014")
+                      && ds.at(0).toObject().value(QStringLiteral("message")).toString()
+                             == QStringLiteral("'noise_1' is the let's own name for an element, so this element draws as 'noise_1''"),
+                  "let call _id colliding with let's own name emits S014");
+            check(collectSeeds(out) == QVector<double>({6.0}),
+                  "let call _id colliding with let's own name draws seed 6");
+            check(!hasLeakedCompilerMark(out), "let call collision leaks no internal compiler marks");
+        }
+
+        // Reused call-site _id across two calls of a let: first claims "b", second falls back to own name + S010 + idDuplicate.
+        {
+            const QJsonObject out = validateSrc(QStringLiteral(
+                "search synth\nseed 5\nlet x = noise()\nx(_id: \"b\").write(o0)\nx(_id: \"b\").write(o1)\nrender(o0)\n"));
+            const QJsonArray ds = diags(out);
+            check(ds.size() == 1
+                      && ds.at(0).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S010"),
+                  "reused call-site _id on let emits S010");
+            check(collectSeeds(out) == QVector<double>({86.0, 3.0}),
+                  "reused call-site _id on let draws seeds 86 then 3");
+            check(!step(out, 0, 0).value(QStringLiteral("idDuplicate")).toBool(false)
+                      && step(out, 1, 0).value(QStringLiteral("idDuplicate")).toBool(false),
+                  "reused call-site _id marks only the second step idDuplicate");
+        }
+
+        // Reused call-site _id that also collides with the let's own name: S014 on first, S010 + own name on second.
+        {
+            const QJsonObject out = validateSrc(QStringLiteral(
+                "search synth\nseed 5\nlet x = noise()\nx(_id: \"noise_1\").write(o0)\nx(_id: \"noise_1\").write(o1)\nrender(o0)\n"));
+            const QJsonArray ds = diags(out);
+            check(ds.size() == 2
+                      && ds.at(0).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S014")
+                      && ds.at(1).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S010"),
+                  "reused colliding call-site _id emits S014 then S010");
+            check(collectSeeds(out) == QVector<double>({6.0, 3.0}),
+                  "reused colliding call-site _id draws seeds 6 then 3");
+        }
+
+        // Top-level element claiming an _id before a let call prevents the let call from claiming it.
+        {
+            const QJsonObject out = validateSrc(QStringLiteral(
+                "search synth\nseed 5\nnoise(_id: \"k\").write(o0)\nlet a = noise()\na(_id: \"k\").write(o1)\nrender(o0)\n"));
+            const QJsonArray ds = diags(out);
+            check(ds.size() == 1
+                      && ds.at(0).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S010"),
+                  "top-level _id claimed before let call emits S010");
+            check(collectSeeds(out) == QVector<double>({98.0, 30.0}),
+                  "let call with already-claimed _id falls back to its own name (seeds 98, 30)");
+        }
+
+        // _seed: on a let call still runs letKeyName so S014 is emitted before local seed restarts the key.
+        {
+            const QJsonObject out = validateSrc(QStringLiteral(
+                "search synth\nseed 5\nlet x = noise()\nx(_id: \"noise_1\", _seed: 9).write(o0)\nrender(o0)\n"));
+            const QJsonArray ds = diags(out);
+            check(ds.size() == 1
+                      && ds.at(0).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S014"),
+                  "let call with _id collision and _seed still emits S014");
+            check(collectSeeds(out) == QVector<double>({92.0}),
+                  "let call with _seed draws local seed 92");
+        }
+
+        // Part-local and outer let S014 diagnostics deduplicate across repeated part uses.
+        {
+            const QJsonObject local = validateSrc(QStringLiteral(
+                "search synth\nseed 5\npart p {\n  let x = noise()\n  x(_id: \"noise_1\").write(o0)\n}\n"
+                "use(p, _id: \"u1\")\nuse(p, _id: \"u2\")\nrender(o0)\n"));
+            check(diags(local).size() == 1
+                      && diags(local).at(0).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S014"),
+                  "part-local let S014 deduplicates across repeated use()");
+            check(collectSeeds(local) == QVector<double>({96.0, 39.0}),
+                  "part-local let S014 draws distinct seeds 96, 39 across uses");
+
+            const QJsonObject outer = validateSrc(QStringLiteral(
+                "search synth\nseed 5\nlet x = noise()\npart p {\n  x(_id: \"noise_1\").write(o0)\n}\n"
+                "use(p, _id: \"u1\")\nuse(p, _id: \"u2\")\nrender(o0)\n"));
+            check(diags(outer).size() == 1
+                      && diags(outer).at(0).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S014"),
+                  "outer let used inside part deduplicates S014 across repeated use()");
+            check(collectSeeds(outer) == QVector<double>({6.0, 90.0}),
+                  "outer let used inside part draws seeds 6, 90 across uses");
+        }
+
+        // Chained let-calling-let renames its element under the outer let and preserves S014 collision checks.
+        {
+            const QJsonObject overrideId = validateSrc(QStringLiteral(
+                "search synth\nseed 5\nlet a = noise(_id: \"c\")\nlet b = a(_id: \"a\")\nb(_id: \"a\").write(o0)\nrender(o0)\n"));
+            check(diags(overrideId).size() == 1
+                      && diags(overrideId).at(0).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S014")
+                      && diags(overrideId).at(0).toObject().value(QStringLiteral("message")).toString()
+                             == QStringLiteral("'a' is the let's own name for an element, so this element draws as 'a''"),
+                  "let-calling-let overriding _id detects collision with new own name");
+            check(collectSeeds(overrideId) == QVector<double>({55.0}),
+                  "let-calling-let overriding _id draws seed 55");
+
+            const QJsonObject autoName = validateSrc(QStringLiteral(
+                "search synth\nseed 5\nlet a = noise()\nlet b = a()\nb(_id: \"noise_1\").write(o0)\nrender(o0)\n"));
+            check(diags(autoName).size() == 1
+                      && diags(autoName).at(0).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S014"),
+                  "let-calling-let inheriting occurrence name detects S014 collision");
+            check(collectSeeds(autoName) == QVector<double>({80.0}),
+                  "let-calling-let inheriting occurrence name draws seed 80");
+        }
+
+        // Call-site _id override vs let's own _id (S014 + S010, and S011 on reused let-authored _id).
+        {
+            const QJsonObject overrideThenUse = validateSrc(QStringLiteral(
+                "search synth\nseed 5\nlet x = noise(_id: \"a\")\nx(_id: \"a\").write(o0)\nx().write(o1)\nrender(o0)\n"));
+            const QJsonArray ds = diags(overrideThenUse);
+            check(ds.size() == 2
+                      && ds.at(0).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S014")
+                      && ds.at(1).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S010"),
+                  "call-site override of let's own _id followed by plain use emits S014 then S010");
+            check(collectSeeds(overrideThenUse) == QVector<double>({85.0, 21.0}),
+                  "call-site override of let's own _id followed by plain use draws seeds 85, 21");
+
+            const QJsonObject useThenOverride = validateSrc(QStringLiteral(
+                "search synth\nseed 5\nlet x = noise()\nx().write(o0)\nx(_id: \"noise_1\").write(o1)\nrender(o0)\n"));
+            check(diags(useThenOverride).size() == 1
+                      && diags(useThenOverride).at(0).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S014"),
+                  "plain let use followed by colliding call-site _id emits S014");
+            check(collectSeeds(useThenOverride) == QVector<double>({3.0, 6.0}),
+                  "plain let use followed by colliding call-site _id draws seeds 3, 6");
+
+            const QJsonObject ownIdReused = validateSrc(QStringLiteral(
+                "search synth\nseed 5\nlet a = noise(_id: \"k\")\na().write(o0)\na().write(o1)\nrender(o0)\n"));
+            check(diags(ownIdReused).size() == 1
+                      && diags(ownIdReused).at(0).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S011"),
+                  "reusing a let-authored _id emits S011");
+            check(collectSeeds(ownIdReused) == QVector<double>({70.0, 70.0}),
+                  "reusing a let-authored _id draws seeds 70, 70");
+            check(!hasLeakedCompilerMark(ownIdReused), "let-authored _id leaks no _letIdOrigin mark");
+        }
+
+        // Multi-element let internal _id collision and part override let naming.
+        {
+            const QJsonObject internal = validateSrc(QStringLiteral(
+                "search synth, mixer\nseed 5\n"
+                "let a = noise().noise(_id: \"noise_1\").noise(_id: \"noise_1\")\n"
+                "noise().blendMode(blendTex: a).write(o0)\nrender(o0)\n"));
+            const QJsonArray ds = diags(internal);
+            check(ds.size() == 2
+                      && ds.at(0).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S014")
+                      && ds.at(0).toObject().value(QStringLiteral("message")).toString()
+                             == QStringLiteral("'noise_1' is another element's _id: in this let, so this element draws as 'noise_1''")
+                      && ds.at(1).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S010"),
+                  "multi-element let internal _id collision emits S014 then S010");
+            check(collectSeeds(internal) == QVector<double>({1.0, 77.0, 57.0, 89.0}),
+                  "multi-element let internal _id collision draws seeds 1, 77, 57, 89");
+
+            const QJsonObject partOverride = validateSrc(QStringLiteral(
+                "search synth\nseed 5\npart p {\n  let h = noise()\n  h(_id: \"noise_1\")\n}\n"
+                "use(p, h: noise()).write(o0)\nrender(o0)\n"));
+            const QJsonArray pds = diags(partOverride);
+            check(pds.size() == 2
+                      && pds.at(0).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S014")
+                      && pds.at(1).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S001"),
+                  "part override let collision emits S014 then unnamed-use S001");
+            check(collectSeeds(partOverride) == QVector<double>({67.0}),
+                  "part override let collision draws seed 67");
+        }
+
+        // Duplicate _id diagnostics emit in first-occurrence group order.
+        {
+            const QJsonObject out = validateSrc(QStringLiteral(
+                "search synth\nseed 5\n"
+                "noise(_id: \"b\").write(o0)\nnoise(_id: \"a\").write(o1)\n"
+                "noise(_id: \"a\").write(o2)\nnoise(_id: \"b\").write(o3)\nrender(o0)\n"));
+            const QJsonArray ds = diags(out);
+            check(ds.size() == 2
+                      && ds.at(0).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S010")
+                      && ds.at(0).toObject().value(QStringLiteral("message")).toString().contains(QStringLiteral("\"b\""))
+                      && ds.at(1).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S010")
+                      && ds.at(1).toObject().value(QStringLiteral("message")).toString().contains(QStringLiteral("\"a\"")),
+                  "multiple duplicate _ids emit S010 in first-occurrence group order (b before a)");
+            check(collectSeeds(out) == QVector<double>({31.0, 57.0, 69.0, 1.0}),
+                  "multiple duplicate _ids draw seeds 31, 57, 69, 1");
+        }
+
+        // Non-Call argument chains (read() via let and inline subchain()) report S001 and leak no marks.
+        {
+            const QJsonObject out = validateSrc(QStringLiteral(
+                "search synth, filter, mixer\nseed 5\n"
+                "noise().write(o1)\nlet bad = read(o1).blur()\n"
+                "noise().blendMode(blendTex: bad).write(o0)\n"
+                "noise().blendMode(blendTex: noise().subchain() { .blur() }).write(o2)\nrender(o0)\n"));
+            const QJsonArray ds = diags(out);
+            check(ds.size() == 2
+                      && ds.at(0).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S001")
+                      && ds.at(0).toObject().value(QStringLiteral("message")).toString()
+                             == QStringLiteral("Chain for argument 'blendTex' in blendMode() may contain only effect calls")
+                      && ds.at(1).toObject().value(QStringLiteral("code")).toString() == QStringLiteral("S001")
+                      && ds.at(1).toObject().value(QStringLiteral("message")).toString()
+                             == QStringLiteral("Chain for argument 'blendTex' in blendMode() may contain only effect calls"),
+                  "non-Call argument chains report S001 for read() via let and subchain()");
+            check(collectSeeds(out) == QVector<double>({84.0, 42.0, 69.0}),
+                  "non-Call argument chains preserve surrounding seeds 84, 42, 69");
+            check(!hasLeakedCompilerMark(out), "non-Call argument chains leak no internal compiler marks");
+        }
+
+        // Self-referential and redeclared recursive lets fail cleanly instead of overflowing the stack.
+        {
+            const QList<QPair<const char*, QString>> recursiveCases = {
+                {"self-referential let throws cleanly",
+                 QStringLiteral("search synth, mixer\nlet a = blendMode(blendTex: noise().a())\nsolid().a().write(o0)\nrender(o0)\n")},
+                {"redeclared self-referential let throws cleanly",
+                 QStringLiteral("search synth, mixer\nlet a = blendMode(blendTex: noise().a())\nlet a = a()\nsolid().a().write(o0)\nrender(o0)\n")},
+                {"mutually recursive redeclared lets throw cleanly",
+                 QStringLiteral("search synth, mixer\nlet a = blendMode(blendTex: noise().b())\nlet b = a()\nlet a = b()\nsolid().a().write(o0)\nrender(o0)\n")},
+                {"picked self-referential let throws cleanly",
+                 QStringLiteral("search synth, mixer\nseed 5\nlet a = blendMode(blendTex: noise().a())\nlet a = pick(a(), noise())\nsolid().a().write(o0)\nrender(o0)\n")},
+                {"self-referential let inside part throws cleanly",
+                 QStringLiteral("search synth, mixer\npart p {\n  let a = blendMode(blendTex: noise().a())\n  let a = a()\n  solid().a()\n}\nuse(p).write(o0)\nrender(o0)\n")},
+            };
+            for (const auto& entry : recursiveCases) {
+                bool caught = false;
+                QString errorText;
+                try {
+                    (void)validateSrc(entry.second);
+                } catch (const std::runtime_error& err) {
+                    caught = true;
+                    errorText = QString::fromUtf8(err.what());
+                }
+                check(caught && errorText == QStringLiteral("Maximum call stack size exceeded"), entry.first);
+            }
+        }
+    }
+
     if (g_failures == 0) {
         std::printf("ALL PASS (test_validator)\n");
         return 0;
