@@ -947,19 +947,19 @@ QJsonObject Validator::resolvePartTarget(const QJsonObject& use, const QString& 
     return decl;
 }
 
-// The Qt parser represents random functions as calls.
-static bool containsRandomSeed(const QJsonValue& value) {
+static bool containsRandomSeed(const QJsonValue& value, bool inSeed = true) {
     if (value.isArray()) {
-        for (const auto& child : value.toArray()) if (containsRandomSeed(child)) return true;
+        for (const auto& child : value.toArray()) if (containsRandomSeed(child, inSeed)) return true;
     } else if (value.isObject()) {
         const auto object = value.toObject();
-        if (nodeType(value) == NodeKind::Call) {
-            static const QSet<QString> randomNames{
-                QStringLiteral("rand"), QStringLiteral("randInt"), QStringLiteral("pick"),
-                QStringLiteral("chance"), QStringLiteral("randColor"), QStringLiteral("choices")};
-            if (randomNames.contains(object.value(QStringLiteral("name")).toString())) return true;
+        if (inSeed) {
+            const auto type = nodeType(value);
+            if (type == NodeKind::Random) return true;
+            if (type == NodeKind::Call && ast::isRandomFunction(object.value(QStringLiteral("name")).toString())) return true;
         }
-        for (const auto& child : object) if (containsRandomSeed(child)) return true;
+        for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
+            if (containsRandomSeed(it.value(), inSeed || it.key() == QStringLiteral("_seed"))) return true;
+        }
     }
     return false;
 }
@@ -1382,6 +1382,10 @@ void Validator::bindVar(const QJsonObject& v) {
     // Reference declareVar: substitute(clone(v.expr), [v.name]) — the clone
     // drops the parser's private keys before the symbol tree is stored.
     const QJsonValue expr = substitute(cloneCompilerNode(v.value(QStringLiteral("expr"))), {name});
+    if ((nodeType(expr) == NodeKind::Call || nodeType(expr) == NodeKind::Chain) && containsRandomSeed(expr, false)) {
+        pushDiag(QStringLiteral("S013"), v,
+                 QStringLiteral("Random calls in an effect held by a let are not supported yet: '%1'").arg(name));
+    }
     if (isStarterChain(expr)) {
         const QJsonValue head = firstChainCall(expr);
         if (!head.isUndefined()) pushDiag(QStringLiteral("S006"), head);
@@ -2158,7 +2162,10 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
             step.insert(QStringLiteral("leadingComments"), original.value(QStringLiteral("leadingComments")));
         }
         if (original.value(QStringLiteral("kwargs")).isObject() && !original.value(QStringLiteral("kwargs")).toObject().isEmpty()) {
-            step.insert(QStringLiteral("rawKwargs"), call.value(QStringLiteral("kwargs")));
+            // A let merges its declaration into a separate call. Only the
+            // keywords written at the use site belong in the raw arguments.
+            const bool fromLet = nodeType(symbols_.value(original.value(QStringLiteral("name")).toString())) == NodeKind::Call;
+            step.insert(QStringLiteral("rawKwargs"), (fromLet ? original : call).value(QStringLiteral("kwargs")));
         }
         if (!argSources.isUndefined()) step.insert(QStringLiteral("argSources"), argSources);
         chain.append(step);

@@ -5,6 +5,7 @@
 #include "tokens.h"
 
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 #include <QSet>
 #include <QStringList>
 #include <QVector>
@@ -162,6 +163,7 @@ public:
 private:
     QVector<Token> tokens_;
     int current_ = 0;
+    bool inElementSeed_ = false;
     bool strictSubchainArguments_ = false;
     // Keep the "_"-prefixed private keys (Ident position / node id, VarAssign
     // plan index) in the returned AST. nm::parse strips them (the reference's
@@ -1711,6 +1713,7 @@ void Parser::parseKwarg(QJsonObject& obj) {
         throw parserErrorAt(QStringLiteral("P001"), QStringLiteral("Expected expression after '='"), t);
     }
     const Token start = peek();
+    QScopedValueRollback<bool> seedScope(inElementSeed_, inElementSeed_ || key == QStringLiteral("_seed"));
     QJsonObject value = parseArg();
     if (key == QStringLiteral("_id") && !value.contains(QStringLiteral("loc"))) {
         value.insert(QStringLiteral("loc"), ast::loc(start.line, start.col));
@@ -1718,11 +1721,29 @@ void Parser::parseKwarg(QJsonObject& obj) {
     obj.insert(key, value);
 }
 
+// Preserve random arithmetic in _seed until validation can report S013.
+// All other arithmetic keeps the usual parse-time number checks.
+static bool deferred(const QJsonObject& node) {
+    const QString type = node.value(QStringLiteral("type")).toString();
+    return type == NodeKind::Random || type == NodeKind::Binary || type == NodeKind::Unary;
+}
+
+static QJsonObject binary(const QString& op, const QJsonObject& left, const QJsonObject& right) {
+    return {{QStringLiteral("type"), NodeKind::Binary}, {QStringLiteral("op"), op},
+            {QStringLiteral("left"), left}, {QStringLiteral("right"), right},
+            {QStringLiteral("loc"), left.value(QStringLiteral("loc"))}};
+}
+
 QJsonObject Parser::parseAdditive() {
     QJsonObject node = parseMultiplicative();
     while (peek().type == TokenType::PLUS || peek().type == TokenType::MINUS) {
-        const QString op = advance().type;
+        const Token opToken = advance();
+        const QString op = opToken.type;
         const QJsonObject right = parseMultiplicative();
+        if (inElementSeed_ && (deferred(node) || deferred(right))) {
+            node = binary(opToken.lexeme, node, right);
+            continue;
+        }
         const double l = toNumber(node);
         const double r = toNumber(right);
         const QJsonValue loc = node.value(QStringLiteral("loc"));
@@ -1735,8 +1756,13 @@ QJsonObject Parser::parseAdditive() {
 QJsonObject Parser::parseMultiplicative() {
     QJsonObject node = parseUnary();
     while (peek().type == TokenType::STAR || peek().type == TokenType::SLASH) {
-        const QString op = advance().type;
+        const Token opToken = advance();
+        const QString op = opToken.type;
         const QJsonObject right = parseUnary();
+        if (inElementSeed_ && (deferred(node) || deferred(right))) {
+            node = binary(opToken.lexeme, node, right);
+            continue;
+        }
         const double l = toNumber(node);
         const double r = toNumber(right);
         const QJsonValue loc = node.value(QStringLiteral("loc"));
@@ -1754,6 +1780,10 @@ QJsonObject Parser::parseUnary() {
     if (peek().type == TokenType::MINUS) {
         advance();
         const QJsonObject val = parseUnary();
+        if (inElementSeed_ && deferred(val)) {
+            return {{QStringLiteral("type"), NodeKind::Unary}, {QStringLiteral("op"), QStringLiteral("-")},
+                    {QStringLiteral("arg"), val}, {QStringLiteral("loc"), val.value(QStringLiteral("loc"))}};
+        }
         QJsonObject node = ast::number(-toNumber(val));
         if (val.contains(QStringLiteral("loc"))) node.insert(QStringLiteral("loc"), val.value(QStringLiteral("loc")));
         return node;
@@ -1906,6 +1936,12 @@ QJsonObject Parser::parsePrimary() {
             advance();
             QJsonObject node = ast::number(3.141592653589793);
             node.insert(QStringLiteral("loc"), ast::loc(token.line, token.col));
+            return node;
+        }
+        if (inElementSeed_ && next && next->type == TokenType::LPAREN && ast::isRandomFunction(token.lexeme)) {
+            auto node = parseCall();
+            node.insert(QStringLiteral("type"), NodeKind::Random);
+            node.insert(QStringLiteral("fn"), node.take(QStringLiteral("name")));
             return node;
         }
         // member-then-call OR direct call -> parse as a chain (expression

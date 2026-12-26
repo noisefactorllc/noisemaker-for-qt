@@ -27,6 +27,7 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QSet>
 #include <QString>
 
 namespace nm::NodeKind {
@@ -37,6 +38,9 @@ inline const QString IfStmt = QStringLiteral("IfStmt");
 inline const QString Break = QStringLiteral("Break");
 inline const QString Continue = QStringLiteral("Continue");
 inline const QString Return = QStringLiteral("Return");
+inline const QString Random = QStringLiteral("Random");
+inline const QString Binary = QStringLiteral("Binary");
+inline const QString Unary = QStringLiteral("Unary");
 inline const QString Call = QStringLiteral("Call");
 inline const QString Write = QStringLiteral("Write");
 inline const QString Write3D = QStringLiteral("Write3D");
@@ -70,6 +74,13 @@ inline const QString Audio = QStringLiteral("Audio");
 } // namespace nm::NodeKind
 
 namespace nm::ast {
+
+inline bool isRandomFunction(const QString& name) {
+    static const QSet<QString> names{
+        QStringLiteral("rand"), QStringLiteral("randInt"), QStringLiteral("pick"),
+        QStringLiteral("chance"), QStringLiteral("randColor"), QStringLiteral("choices")};
+    return names.contains(name);
+}
 
 // {type:'Number', value:double} -- the parse-time constant-folded literal.
 inline QJsonObject number(double value) {
@@ -125,7 +136,8 @@ inline QJsonValue stripPrivateCompilerKeys(const QJsonValue& val) {
     if (val.isObject()) {
         QJsonObject obj = val.toObject();
         obj.remove(QStringLiteral("_pos"));
-        if (obj.value(QStringLiteral("type")) == nm::NodeKind::Call) obj.remove(QStringLiteral("_kwargOrder"));
+        const auto type = obj.value(QStringLiteral("type"));
+        if (type == nm::NodeKind::Call || type == nm::NodeKind::Random) obj.remove(QStringLiteral("_kwargOrder"));
         obj.remove(QStringLiteral("_nid"));
         obj.remove(QStringLiteral("_planIndex"));
         for (auto it = obj.begin(); it != obj.end(); ++it) {

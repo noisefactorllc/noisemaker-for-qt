@@ -191,6 +191,50 @@ void testScopedSeeds() {
           "invalid element and part seeds are rejected");
     check(anyDiagCode(program(QStringLiteral("noise(_seed: rand(0,1)).write(o0)")), QStringLiteral("S013")),
           "a random call cannot supply _seed");
+    const auto overridden = program(QStringLiteral("let n = noise(_seed: 4)\nn(seed: 17).write(o0)"));
+    const auto raw = step(overridden, 0, 0).value(QStringLiteral("rawKwargs")).toObject();
+    check(seed(overridden) == 17 && raw.keys() == QStringList{QStringLiteral("seed")},
+          "a let's element seed is not an authored keyword on its caller");
+
+    const auto graph = nm::compileGraphJson(QStringLiteral(
+        "search synth, filter, mixer\nseed 7\nlet n = noise(_seed: 4)\n"
+        "n().blendMode(blendTex: noise(), _seed: 4).kaleido(_seed: 3).write(o0)\nrender(o0)\n"), registry());
+    const auto passes = graph.value(QStringLiteral("passes")).toArray();
+    bool leaksSeed = false;
+    for (const auto& pass : passes) {
+        if (pass.toObject().value(QStringLiteral("uniforms")).toObject().contains(QStringLiteral("_seed"))) {
+            leaksSeed = true;
+        }
+    }
+    check(!passes.isEmpty() && !leaksSeed
+              && passes.first().toObject().value(QStringLiteral("uniforms")).toObject().value(QStringLiteral("seed")) == 79,
+          "nested effects inherit draws without exporting _seed as a uniform");
+
+    const auto random = program(QStringLiteral("noise(_seed: randInt(0, 4)).write(o0)"));
+    const auto randomNode = step(random, 0, 0).value(QStringLiteral("rawKwargs")).toObject()
+                                .value(QStringLiteral("_seed")).toObject();
+    check(randomNode.value(QStringLiteral("type")) == QStringLiteral("Random")
+              && randomNode.value(QStringLiteral("fn")) == QStringLiteral("randInt"),
+          "the raw element seed keeps the authored random expression");
+    const auto kwarg = program(QStringLiteral("noise(_seed: rand(min: 0, max: 1)).write(o0)"));
+    const auto randomArgs = step(kwarg, 0, 0).value(QStringLiteral("rawKwargs")).toObject()
+                                .value(QStringLiteral("_seed")).toObject();
+    check(randomArgs.value(QStringLiteral("kwargs")).toObject().size() == 2
+              && !randomArgs.contains(QStringLiteral("_kwargOrder")),
+          "random seed keyword order stays private");
+    const auto held = program(QStringLiteral("let n = noise(_seed: rand(0,1))\nn(seed: 7).write(o0)"));
+    check(diags(held).size() == 2
+              && diags(held).first().toObject().value(QStringLiteral("message"))
+                  == QStringLiteral("Random calls in an effect held by a let are not supported yet: 'n'")
+              && diags(held).last().toObject().value(QStringLiteral("code")) == QStringLiteral("S013"),
+          "random element seeds report the declaration before the use");
+    try {
+        const auto invalid = program(QStringLiteral("noise(_seed: 2 + -rand(0, 1) * 3).write(o0)"));
+        check(diags(invalid).size() == 1 && anyDiagCode(invalid, QStringLiteral("S013")),
+              "a random call inside element seed arithmetic is diagnosed during validation");
+    } catch (const nm::DslSyntaxError&) {
+        check(false, "random element seed arithmetic must reach validation");
+    }
 }
 
 void testNonFiniteBindings() {
