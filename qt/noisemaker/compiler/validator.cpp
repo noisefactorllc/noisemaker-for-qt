@@ -1044,6 +1044,7 @@ void Validator::declarePartLet(const QJsonObject& item) {
         // the replaced let's key and are not counted in the body
         // (reference withPart: recordLetCalls + symbols.set).
         const QString letKey = (keyScope_ + QStringList{QStringLiteral("let:") + name}).join(QLatin1Char('/'));
+        QScopedValueRollback<QMap<QString, int>> restore(occurrences_, {});
         recordLetElements(partOverrides_.value(name), letKey);
         symbols_.insert(name, partOverrides_.value(name));
     }
@@ -1171,7 +1172,12 @@ QJsonValue Validator::resolveCall(QJsonObject call) {
         const QString declaration = sourcePosition(valObj);
         const QString position = sourcePosition(call);
         if (!position.isEmpty() && letDraws_.contains(declaration)) {
-            letDraws_.insert(position, letDraws_.value(declaration));
+            // A call written in a new let owns its scope. It takes only
+            // the earlier call's occurrence, just as markLetElements does.
+            const auto origin = letDraws_.value(declaration);
+            auto& binding = letDraws_[position];
+            if (binding.key.isEmpty()) binding = origin;
+            else binding.occurrence = origin.occurrence;
         }
         QJsonArray mergedArgs = valObj.value(QStringLiteral("args")).toArray();
         for (const QJsonValue& a : call.value(QStringLiteral("args")).toArray()) mergedArgs.append(a); // APPEND
@@ -2101,23 +2107,29 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
         QJsonObject step;
         step.insert(QStringLiteral("op"), opName);
         nameElement(step, original, call);
+        // Seed-bearing effects moved by migration-entries.js revision 2
+        // still draw under the first name (drawKeyEffectName).
+        QString drawOp = opName;
+        if (opName == QStringLiteral("filter.kaleido") || opName == QStringLiteral("filter.cellRefract")) {
+            drawOp = QStringLiteral("classicNoisedeck.") + opName.section(QLatin1Char('.'), 1);
+        }
         const auto seed = localSeed(call, original);
         QScopedValueRollback<std::optional<uint32_t>> restoreSeed(scopeSeed_);
         const auto binding = letDraws_.value(sourcePosition(original));
         QString elementKey;
         if (seed) {
             scopeSeed_ = seed;
-            elementKey = opName;
+            elementKey = drawOp;
         } else if (!binding.key.isEmpty()) {
             QString key = binding.key;
             if (binding.partInstance != partInstance_) key = partScope_ + QStringLiteral("/outer/") + key;
             const auto id = literalElementId(call.value(QStringLiteral("kwargs")).toObject().value(QStringLiteral("_id")));
-            elementKey = key + QLatin1Char('/') + opName + QLatin1Char('@') + (id.isEmpty() ? binding.occurrence : id);
+            elementKey = key + QLatin1Char('/') + drawOp + QLatin1Char('@') + (id.isEmpty() ? binding.occurrence : id);
         } else if (!valueKey_.isEmpty()) {
-            elementKey = valueKey_ + QStringLiteral("/e:") + opName;
+            elementKey = valueKey_ + QStringLiteral("/e:") + drawOp;
         } else {
             const QString name = step.value(QStringLiteral("keyName")).toString();
-            elementKey = (keyScope_ + QStringList{opName + QLatin1Char('@') + name}).join(QLatin1Char('/'));
+            elementKey = (keyScope_ + QStringList{drawOp + QLatin1Char('@') + name}).join(QLatin1Char('/'));
         }
         QJsonObject args;
         if (seed) args.insert(QStringLiteral("_seed"), static_cast<qint64>(*seed));

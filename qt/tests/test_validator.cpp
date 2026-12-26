@@ -101,7 +101,7 @@ bool anyDiagCode(const QJsonObject& out, const QString& code) {
 void testScopedSeeds() {
     // Expected draws from tools/dump-validate.mjs with the pinned engine.
     const auto program = [](const QString& body, bool seeded = true) {
-        return validateSrc(QStringLiteral("search synth, mixer\n")
+        return validateSrc(QStringLiteral("search synth, filter, mixer\n")
             + (seeded ? QStringLiteral("seed 7\n") : QString())
             + body + QStringLiteral("\nrender(o0)\n"));
     };
@@ -120,6 +120,24 @@ void testScopedSeeds() {
           "a repeated let gets the next declaration key");
     check(seed(program(QStringLiteral("let n = noise(_id: \"pin\")\nn().write(o0)"))) == 75,
           "a let honors an explicit element id");
+    check(seed(program(QStringLiteral("let a = noise()\nlet b = a()\nb().write(o0)"))) == 22
+              && seed(program(QStringLiteral("let a = noise()\nlet b = a(_id: \"x\")\nb().write(o0)"))) == 42,
+          "a let calling an earlier let draws under its own declaration");
+    const auto overrideDraws = [&](const QString& effect, int next) {
+        const auto out = program(QStringLiteral(
+            "part p { let c = %1()\nc().write(o0)\nnoise().write(o1) }\nuse(p, c: noise())").arg(effect));
+        const auto body = out.value(QStringLiteral("plans")).toArray().at(0).toObject()
+                            .value(QStringLiteral("then")).toArray();
+        const QJsonObject partPlans{{QStringLiteral("plans"), body}};
+        return diags(out).isEmpty() && seed(partPlans) == 68
+            && args(partPlans, 1, 0).value(QStringLiteral("seed")) == next;
+    };
+    check(overrideDraws(QStringLiteral("cell"), 24) && overrideDraws(QStringLiteral("noise"), 25),
+          "a part argument counts its calls independently of the part body");
+    check(seed(program(QStringLiteral("noise().kaleido().write(o0)")), 1) == 88
+              && seed(program(QStringLiteral("noise().kaleido(_seed: 3).write(o0)")), 1) == 50
+              && seed(program(QStringLiteral("noise().cellRefract().write(o0)")), 1) == 81,
+          "renamed effects keep the draw keys of their original namespace");
     const auto nested = program(QStringLiteral("noise().blendMode(blendTex: noise()).write(o0)"));
     check(diags(nested).isEmpty() && seed(nested) == 8 && seed(nested, 1) == 93,
           "a surface argument draws under its parent's original parameter name");
