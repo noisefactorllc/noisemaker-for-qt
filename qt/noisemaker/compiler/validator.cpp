@@ -154,8 +154,8 @@ const QMap<QString, QStringList>& automationFields() {
 }
 
 constexpr int kMaxAutomationDepth = 8;
-constexpr int kMaxCallDepth = 64;
-constexpr int kMaxEvalDepth = 256;
+constexpr int kMaxCallDepth = 32;
+constexpr int kMaxEvalDepth = 128;
 
 struct DepthGuard {
     int& depth;
@@ -168,6 +168,26 @@ struct DepthGuard {
     ~DepthGuard() { --depth; }
     DepthGuard(const DepthGuard&) = delete;
     DepthGuard& operator=(const DepthGuard&) = delete;
+};
+
+struct ActiveLetGuard {
+    QSet<QString>& active;
+    QString key;
+    bool inserted = false;
+    ActiveLetGuard(QSet<QString>& set, const QString& k) : active(set), key(k) {
+        if (!key.isEmpty()) {
+            if (active.contains(key)) {
+                throw std::runtime_error("Maximum call stack size exceeded");
+            }
+            active.insert(key);
+            inserted = true;
+        }
+    }
+    ~ActiveLetGuard() {
+        if (inserted) active.remove(key);
+    }
+    ActiveLetGuard(const ActiveLetGuard&) = delete;
+    ActiveLetGuard& operator=(const ActiveLetGuard&) = delete;
 };
 
 QString decodeJsonStringLiteralContent(const QString& raw) {
@@ -234,6 +254,9 @@ QJsonValue stripTransientCallMarks(const QJsonValue& value) {
     if (!value.isObject()) return value;
     QJsonObject result = value.toObject();
     result.remove(QStringLiteral("_letCallName"));
+    result.remove(QStringLiteral("_letActiveId"));
+    result.remove(QStringLiteral("_letCallSiteKwargs"));
+    result.remove(QStringLiteral("_letStoredPosCount"));
     for (auto it = result.begin(); it != result.end(); ++it) {
         if (it.value().isObject() || it.value().isArray()) it.value() = stripTransientCallMarks(it.value());
     }
@@ -538,6 +561,7 @@ private:
     int partInstances_ = 0;
     int callDepth_ = 0;
     mutable int evalDepth_ = 0;
+    QSet<QString> activeLetCalls_;
     QMap<QString, int> occurrences_;
 
     // -------------------------------------------------- parts (reference
@@ -679,7 +703,9 @@ private:
     QJsonValue resolveArgs(QJsonArray& chain, const OpSpec& spec, const QJsonObject& call, const QString& opName,
                             const QJsonObject& original, QJsonObject& args, const QString& writeName,
                             QJsonArray* authoredInputs, bool* duplicateId, const QString& elementKey,
-                            QJsonObject& inheritedSeeds, QJsonArray& authoredSeeds, QJsonObject& randomSources);
+                            QJsonObject& inheritedSeeds, QJsonArray& authoredSeeds, QJsonObject& randomSources,
+                            const QString& activeLetId = QString(), const QSet<QString>& callSiteKwargs = {},
+                            int storedPosCount = 0);
     void resolveSurfaceArg(QJsonArray& chain, const ParamDef& def, const QJsonValue& node, const QJsonObject& call,
                             QJsonObject& args, const QString& argKey, const QString& writeName);
     static bool isVecColorConstructor(const ParamDef& def, const QJsonValue& node);
@@ -923,6 +949,9 @@ QJsonValue dropCallMarks(const QJsonValue& value) {
     result.remove(QStringLiteral("_letCounted"));
     result.remove(QStringLiteral("_heldByLet"));
     result.remove(QStringLiteral("_letCallName"));
+    result.remove(QStringLiteral("_letActiveId"));
+    result.remove(QStringLiteral("_letCallSiteKwargs"));
+    result.remove(QStringLiteral("_letStoredPosCount"));
     result.remove(QStringLiteral("_letIdOrigin"));
     for (auto it = result.begin(); it != result.end(); ++it) it.value() = dropCallMarks(it.value());
     return result;
@@ -1721,6 +1750,18 @@ QJsonValue Validator::resolveCall(QJsonObject call) {
         copyLetMarks(valObj, merged);
         merged.insert(QStringLiteral("_letCallName"), name);
         merged.insert(QStringLiteral("_heldByLet"), true);
+        const QString keyPart = valObj.value(QStringLiteral("_letKey")).toString();
+        merged.insert(QStringLiteral("_letActiveId"),
+                      QString::number(valObj.value(QStringLiteral("_letPartInstance")).toInt(partInstance_))
+                          + QLatin1Char('\x01') + (keyPart.isEmpty() ? name : keyPart));
+        merged.insert(QStringLiteral("_letStoredPosCount"),
+                      static_cast<int>(valObj.value(QStringLiteral("args")).toArray().size()));
+        QJsonArray callSiteKw;
+        if (call.contains(QStringLiteral("kwargs"))) {
+            const QJsonObject ck = call.value(QStringLiteral("kwargs")).toObject();
+            for (auto it = ck.constBegin(); it != ck.constEnd(); ++it) callSiteKw.append(it.key());
+        }
+        merged.insert(QStringLiteral("_letCallSiteKwargs"), callSiteKw);
         const QJsonValue loc = call.contains(QStringLiteral("loc")) ? call.value(QStringLiteral("loc")) : valObj.value(QStringLiteral("loc"));
         if (!loc.isUndefined()) merged.insert(QStringLiteral("loc"), loc);
         if (haveKw) merged.insert(QStringLiteral("kwargs"), mergedKw);
@@ -2980,6 +3021,14 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
 
         // regular effect call (reference/02 SS5.2)
         QJsonObject call = resolveCall(original).toObject();
+        const QString activeLetId = call.value(QStringLiteral("_letActiveId")).toString();
+        const int storedPosCount = call.value(QStringLiteral("_letStoredPosCount")).toInt(0);
+        QSet<QString> callSiteKwargs;
+        if (call.value(QStringLiteral("_letCallSiteKwargs")).isArray()) {
+            for (const QJsonValue& k : call.value(QStringLiteral("_letCallSiteKwargs")).toArray()) {
+                callSiteKwargs.insert(k.toString());
+            }
+        }
         const QJsonValue callNs = call.value(QStringLiteral("namespace"));
         QStringList searchOrder = programSearchOrder_;
         if (callNs.isObject() && callNs.toObject().value(QStringLiteral("searchOrder")).isArray()) {
@@ -3060,6 +3109,7 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
                 if (!kw.contains(oldName)) continue;
                 kw.remove(oldName);
                 if (!kw.contains(newName)) kw.insert(newName, sourceKw.value(oldName));
+                if (callSiteKwargs.contains(oldName)) callSiteKwargs.insert(newName);
                 mutated = true;
                 pushDiag(QStringLiteral("S007"), originalVal,
                          QStringLiteral("param '%1' is deprecated, use '%2' instead. Aliases will be removed on %3.")
@@ -3129,7 +3179,8 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
         QJsonObject randomSources;
         const QJsonValue argSources = resolveArgs(chain, *spec, call, opName, original, args, writeName,
                                                    authoredInputsPtr, &duplicateId, elementKey, inheritedSeeds,
-                                                   authoredSeeds, randomSources);
+                                                   authoredSeeds, randomSources, activeLetId, callSiteKwargs,
+                                                   storedPosCount);
 
         const int idx = tempIndex_++;
         step.insert(QStringLiteral("args"), args);
@@ -3176,7 +3227,8 @@ QJsonValue Validator::resolveArgs(QJsonArray& chain, const OpSpec& spec, const Q
                                    const QString& opName, const QJsonObject& original, QJsonObject& args,
                                    const QString& writeName, QJsonArray* authoredInputs, bool* duplicateId,
                                    const QString& elementKey, QJsonObject& inheritedSeeds, QJsonArray& authoredSeeds,
-                                   QJsonObject& randomSources) {
+                                   QJsonObject& randomSources, const QString& activeLetId,
+                                   const QSet<QString>& callSiteKwargs, int storedPosCount) {
     const bool hasKw = call.contains(QStringLiteral("kwargs"));
     QJsonObject kw = hasKw ? call.value(QStringLiteral("kwargs")).toObject() : QJsonObject();
     const QJsonArray callArgs = call.value(QStringLiteral("args")).toArray();
@@ -3210,8 +3262,14 @@ QJsonValue Validator::resolveArgs(QJsonArray& chain, const OpSpec& spec, const Q
             continue;
         }
         QJsonValue node(QJsonValue::Undefined);
+        int usedPosIndex = -1;
         if (fromKeyword) node = kw.value(def.name);
-        else if (posCursor < callArgs.size()) node = callArgs.at(posCursor++);
+        else if (posCursor < callArgs.size()) {
+            usedPosIndex = posCursor;
+            node = callArgs.at(posCursor++);
+        }
+        const bool fromStoredLet = !activeLetId.isEmpty() && !node.isUndefined()
+            && (fromKeyword ? !callSiteKwargs.contains(def.name) : (usedPosIndex >= 0 && usedPosIndex < storedPosCount));
         if (authoredInputs != nullptr && !node.isUndefined()
             && (def.type == QStringLiteral("surface") || def.type == QStringLiteral("volume")
                 || def.type == QStringLiteral("geometry"))) {
@@ -3288,6 +3346,7 @@ QJsonValue Validator::resolveArgs(QJsonArray& chain, const OpSpec& spec, const Q
             // A renamed input keeps its original draw key.
             const QString parameter = drawParamName(opName, argKey);
             QScopedValueRollback<QString> restoreKey(valueKey_, elementKey + QLatin1Char('/') + parameter);
+            ActiveLetGuard activeLetGuard(activeLetCalls_, fromStoredLet ? activeLetId : QString());
             resolveSurfaceArg(chain, def, node, call, args, argKey, writeName);
         } else if (isVecColorConstructor(def, node)) {
             resolveVecColorConstructorArg(def, node, call, args, argKey);

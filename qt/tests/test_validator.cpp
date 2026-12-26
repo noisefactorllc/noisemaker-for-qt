@@ -1900,6 +1900,7 @@ int main(int argc, char** argv) {
                 QStringLiteral("_letKey"), QStringLiteral("_letOccurrence"), QStringLiteral("_letName"),
                 QStringLiteral("_letPartInstance"), QStringLiteral("_letCounted"), QStringLiteral("_heldByLet"),
                 QStringLiteral("_letCallName"), QStringLiteral("_letIdOrigin"), QStringLiteral("_idScope"),
+                QStringLiteral("_letActiveId"), QStringLiteral("_letCallSiteKwargs"), QStringLiteral("_letStoredPosCount"),
             };
             bool leaked = false;
             std::function<void(const QJsonValue&)> walk = [&](const QJsonValue& v) {
@@ -2140,6 +2141,8 @@ int main(int argc, char** argv) {
                  QStringLiteral("search synth, mixer\nseed 5\nlet a = blendMode(blendTex: noise().a())\nlet a = pick(a(), noise())\nsolid().a().write(o0)\nrender(o0)\n")},
                 {"self-referential let inside part throws cleanly",
                  QStringLiteral("search synth, mixer\npart p {\n  let a = blendMode(blendTex: noise().a())\n  let a = a()\n  solid().a()\n}\nuse(p).write(o0)\nrender(o0)\n")},
+                {"positional self-referential let throws cleanly",
+                 QStringLiteral("search synth, mixer\nlet a = blendMode(noise().a())\nsolid().a().write(o0)\nrender(o0)\n")},
             };
             for (const auto& entry : recursiveCases) {
                 bool caught = false;
@@ -2152,6 +2155,30 @@ int main(int argc, char** argv) {
                 }
                 check(caught && errorText == QStringLiteral("Maximum call stack size exceeded"), entry.first);
             }
+
+            // Valid finite nested let calls (caller-supplied overrides and nested let-in-let) do not false-positive.
+            const QJsonObject nestedOverride = validateSrc(QStringLiteral(
+                "search synth, mixer\nseed 5\nlet f = blendMode()\n"
+                "solid().f(blendTex: noise().f(blendTex: solid())).write(o0)\nrender(o0)\n"));
+            check(diags(nestedOverride).isEmpty(), "nested call-site overrides of the same let succeed cleanly");
+
+            const QJsonObject brokenCycle = validateSrc(QStringLiteral(
+                "search synth, mixer\nseed 5\nlet a = blendMode(blendTex: noise().a())\n"
+                "solid().a(blendTex: noise().a(blendTex: solid())).write(o0)\nrender(o0)\n"));
+            check(diags(brokenCycle).isEmpty(), "call-site overrides breaking a self-referential let succeed cleanly");
+
+            const QJsonObject nestedLetInLet = validateSrc(QStringLiteral(
+                "search synth, mixer\nseed 5\nlet f = blendMode()\n"
+                "let g = f(blendTex: noise().f(blendTex: noise().f(blendTex: solid())))\n"
+                "solid().g().write(o0)\nrender(o0)\n"));
+            check(diags(nestedLetInLet).isEmpty(), "nested let-in-let static expansion succeeds cleanly");
+
+            const QJsonObject selfOverrideInBody = validateSrc(QStringLiteral(
+                "search synth, mixer\nseed 5\nlet a = blendMode(blendTex: noise().a(blendTex: solid()))\n"
+                "solid().a().write(o0)\nrender(o0)\n"));
+            check(diags(selfOverrideInBody).isEmpty(), "let whose body calls itself with a terminating override succeeds cleanly");
+            check(!hasLeakedCompilerMark(selfOverrideInBody) && !hasLeakedCompilerMark(nestedLetInLet),
+                  "nested let cycle-guard metadata never leaks into compiled plans");
         }
     }
 
