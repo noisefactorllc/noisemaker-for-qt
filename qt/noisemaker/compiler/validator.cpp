@@ -2114,7 +2114,8 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
         // Seed-bearing effects moved by migration-entries.js revision 2
         // still draw under the first name (drawKeyEffectName).
         QString drawOp = opName;
-        if (opName == QStringLiteral("filter.kaleido") || opName == QStringLiteral("filter.cellRefract")) {
+        if (opName == QStringLiteral("filter.kaleido") || opName == QStringLiteral("filter.cellRefract")
+                || opName == QStringLiteral("mixer.composite") || opName == QStringLiteral("mixer.coalesce")) {
             drawOp = QStringLiteral("classicNoisedeck.") + opName.section(QLatin1Char('.'), 1);
         }
         const auto seed = localSeed(call, original);

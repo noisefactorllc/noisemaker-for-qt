@@ -139,6 +139,19 @@ void testScopedSeeds() {
               && seed(program(QStringLiteral("noise().kaleido(_seed: 3).write(o0)")), 1) == 50
               && seed(program(QStringLiteral("noise().cellRefract().write(o0)")), 1) == 81,
           "renamed effects keep the draw keys of their original namespace");
+    const auto mixerSeed = [&](const QString& name, const QString& generator) {
+        const auto out = validateSrc(QStringLiteral(
+            "search synth, mixer\nseed 5\nnoise().%1(blendTex: %2()).write(o0)\nrender(o0)\n")
+            .arg(name, generator));
+        return diags(out).isEmpty() ? seed(out, 1) : -1;
+    };
+    check(mixerSeed(QStringLiteral("composite"), QStringLiteral("perlin")) == 72,
+          "composite retains the original draw key for a nested perlin");
+    check(mixerSeed(QStringLiteral("coalesce"), QStringLiteral("perlin")) == 72,
+          "coalesce retains the original draw key for a nested perlin");
+    check(mixerSeed(QStringLiteral("composite"), QStringLiteral("noise")) == 21
+              && mixerSeed(QStringLiteral("coalesce"), QStringLiteral("noise")) == 26,
+          "renamed mixers keep distinct draw keys for nested noise");
     const auto nested = program(QStringLiteral("noise().blendMode(blendTex: noise()).write(o0)"));
     check(diags(nested).isEmpty() && seed(nested) == 8 && seed(nested, 1) == 93,
           "a surface argument draws under its parent's original parameter name");
