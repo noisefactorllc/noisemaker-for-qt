@@ -337,6 +337,7 @@ export function normalizeGraph (graph, defineMap, compile) {
     renderSurface: graph.renderSurface ?? null,
     camera: graph.camera,
     ...(seed !== undefined ? { seed } : {}),
+    ...(graph.gamut != null ? { gamut: graph.gamut } : {}),
     ...(graph.elementKeys ? { elementKeys: graph.elementKeys } : {}),
     stepStateKeys: graph.stepStateKeys,
     ...(graph.shaders ? { shaders: graph.shaders } : {}),

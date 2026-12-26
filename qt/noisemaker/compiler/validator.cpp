@@ -2523,7 +2523,9 @@ void Validator::resolveColorArg(const ParamDef& def, const QJsonValue& node, con
         args.insert(argKey, node.toObject().value(QStringLiteral("value")));
         return;
     }
-    if (!node.isUndefined() && nodeType(node) != NodeKind::Ident) {
+    if (nodeType(node) == NodeKind::Ident && !stateValues().contains(node.toObject().value(QStringLiteral("name")).toString())) {
+        pushDiag(QStringLiteral("S003"), node);
+    } else if (!node.isUndefined()) {
         pushDiag(QStringLiteral("S002"), node,
                   QStringLiteral("Argument out of range for '%1' in %2()").arg(def.name, call.value(QStringLiteral("name")).toString()));
     }

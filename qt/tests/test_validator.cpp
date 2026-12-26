@@ -443,6 +443,24 @@ int main(int argc, char** argv) {
             check(diags(out).isEmpty() && args(out, 0, 0).value(color) == QJsonArray{1, 0, 0, 0.25},
                   "positional or let-bound vec4 preserves alpha on RGB defaults");
         }
+        for (const auto& body : {QStringLiteral("solid(red)"), QStringLiteral("solid(color: red)")}) {
+            const auto out = solid(body);
+            const auto ds = diags(out);
+            check(ds.size() == 1 && ds.first().toObject().value(QStringLiteral("code")) == QStringLiteral("S003")
+                      && ds.first().toObject().value(QStringLiteral("identifier")) == QStringLiteral("red")
+                      && args(out, 0, 0).value(color) == QJsonArray{0.5, 0.5, 0.5},
+                  "an unknown color identifier reports S003 and keeps the default");
+        }
+        const auto unbound = diags(solid(QStringLiteral("let tint = red; solid(color: tint)")));
+        check(unbound.size() == 2 && unbound.first().toObject().value(QStringLiteral("code")) == QStringLiteral("S003")
+                  && unbound.last().toObject().value(QStringLiteral("code")) == QStringLiteral("S003")
+                  && unbound.last().toObject().value(QStringLiteral("identifier")) == QStringLiteral("tint"),
+              "a failed color binding reports S003 at its declaration and use");
+        check(anyDiagCode(solid(QStringLiteral("solid(color: time)")), QStringLiteral("S002")),
+              "a state value is a known name but not a color");
+        const auto tint = solid(QStringLiteral("let tint = #aabbcc; solid(color: tint)"));
+        check(diags(tint).isEmpty() && args(tint, 0, 0).value(color) == args(solid(QStringLiteral("solid(#aabbcc)")), 0, 0).value(color),
+              "a bound hex color matches the literal");
         const auto rgb = solid(QStringLiteral("remap(zone0_bounds: vec3(1,0,0))"));
         check(diags(rgb).isEmpty() && args(rgb, 0, 0).value(QStringLiteral("zone0_bounds")) == QJsonArray{1, 0, 0},
               "vec3 preserves RGB on a four-component default");
