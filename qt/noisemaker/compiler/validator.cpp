@@ -319,6 +319,147 @@ QString funcSnippet(const QString& src) { return src.isEmpty() ? QStringLiteral(
 
 QString nodeType(const QJsonValue& node) { return node.isObject() ? node.toObject().value(QStringLiteral("type")).toString() : QString(); }
 
+bool isVectorCall(const QJsonValue& node) {
+    if (nodeType(node) != NodeKind::Call) return false;
+    const QString name = node.toObject().value(QStringLiteral("name")).toString();
+    return name == QStringLiteral("vec2") || name == QStringLiteral("vec3") || name == QStringLiteral("vec4");
+}
+
+const QMap<QString, QList<QPair<QString, QString>>>& automationDrawArguments() {
+    static const QMap<QString, QList<QPair<QString, QString>>> table = {
+        {NodeKind::Oscillator,
+         {{QStringLiteral("oscType"), QStringLiteral("type")},
+          {QStringLiteral("min"), QStringLiteral("min")},
+          {QStringLiteral("max"), QStringLiteral("max")},
+          {QStringLiteral("speed"), QStringLiteral("speed")},
+          {QStringLiteral("offset"), QStringLiteral("offset")},
+          {QStringLiteral("seed"), QStringLiteral("seed")}}},
+        {NodeKind::Midi,
+         {{QStringLiteral("channel"), QStringLiteral("channel")},
+          {QStringLiteral("mode"), QStringLiteral("mode")},
+          {QStringLiteral("cc"), QStringLiteral("cc")},
+          {QStringLiteral("nrpn"), QStringLiteral("nrpn")},
+          {QStringLiteral("zone"), QStringLiteral("zone")},
+          {QStringLiteral("members"), QStringLiteral("members")},
+          {QStringLiteral("min"), QStringLiteral("min")},
+          {QStringLiteral("max"), QStringLiteral("max")},
+          {QStringLiteral("sensitivity"), QStringLiteral("sensitivity")}}},
+        {NodeKind::Audio,
+         {{QStringLiteral("band"), QStringLiteral("band")},
+          {QStringLiteral("min"), QStringLiteral("min")},
+          {QStringLiteral("max"), QStringLiteral("max")},
+          {QStringLiteral("channel"), QStringLiteral("channel")}}},
+    };
+    return table;
+}
+
+bool containsRandom(const QJsonValue& nodeVal) {
+    if (nodeVal.isArray()) {
+        for (const QJsonValue& item : nodeVal.toArray()) {
+            if (containsRandom(item)) return true;
+        }
+        return false;
+    }
+    if (!nodeVal.isObject()) return false;
+    const QJsonObject node = nodeVal.toObject();
+    const QString t = node.value(QStringLiteral("type")).toString();
+    if (t == NodeKind::Random) return true;
+    if (t == NodeKind::Binary) {
+        return containsRandom(node.value(QStringLiteral("left")))
+            || containsRandom(node.value(QStringLiteral("right")));
+    }
+    if (t == NodeKind::Unary) return containsRandom(node.value(QStringLiteral("arg")));
+    if (t == NodeKind::ArrayLiteral) return containsRandom(node.value(QStringLiteral("elements")));
+    if (t == NodeKind::Chain) return false;
+    if (t == NodeKind::Call) {
+        if (!isVectorCall(nodeVal)) return false;
+        if (containsRandom(node.value(QStringLiteral("args")))) return true;
+        const QJsonObject kw = node.value(QStringLiteral("kwargs")).toObject();
+        for (auto it = kw.constBegin(); it != kw.constEnd(); ++it) {
+            if (containsRandom(it.value())) return true;
+        }
+        return false;
+    }
+    const auto autoIt = automationDrawArguments().constFind(t);
+    if (autoIt != automationDrawArguments().constEnd()) {
+        for (const auto& entry : autoIt.value()) {
+            if (containsRandom(node.value(entry.first))) return true;
+        }
+    }
+    return false;
+}
+
+bool sourceCallsRandom(const QString& src) {
+    static const QRegularExpression pattern(
+        QStringLiteral("(^|[^A-Za-z0-9_.])(rand|randInt|pick|chance|randColor|choices)\\s*\\("));
+    return pattern.match(src).hasMatch();
+}
+
+bool callsHaveRandom(const QJsonValue& nodeVal) {
+    if (!nodeVal.isObject()) return false;
+    const QJsonObject node = nodeVal.toObject();
+    const QString t = node.value(QStringLiteral("type")).toString();
+    if (t == NodeKind::Chain) {
+        for (const QJsonValue& entry : node.value(QStringLiteral("chain")).toArray()) {
+            if (callsHaveRandom(entry)) return true;
+        }
+        return false;
+    }
+    if (t == NodeKind::Call) {
+        for (const QJsonValue& arg : node.value(QStringLiteral("args")).toArray()) {
+            if (containsRandom(arg) || callsHaveRandom(arg)) return true;
+        }
+        const QJsonObject kw = node.value(QStringLiteral("kwargs")).toObject();
+        for (auto it = kw.constBegin(); it != kw.constEnd(); ++it) {
+            if (containsRandom(it.value()) || callsHaveRandom(it.value())) return true;
+        }
+    }
+    return false;
+}
+
+struct RandomCallError : public std::runtime_error {
+    QJsonValue node;
+    QString code;
+    bool nonFinite = false;
+
+    RandomCallError(const QJsonValue& n, const QString& msg,
+                    const QString& c = QStringLiteral("S012"), bool nf = false)
+        : std::runtime_error(msg.toStdString()), node(n), code(c), nonFinite(nf) {}
+};
+
+QJsonObject withLoc(QJsonObject node, const QJsonObject& from) {
+    if (from.contains(QStringLiteral("loc")) && !node.contains(QStringLiteral("loc"))) {
+        node.insert(QStringLiteral("loc"), from.value(QStringLiteral("loc")));
+    }
+    return node;
+}
+
+double numberOf(const QJsonValue& nodeVal, const QString& what) {
+    if (nodeType(nodeVal) == NodeKind::Number) {
+        const QJsonValue v = nodeVal.toObject().value(QStringLiteral("value"));
+        if (v.isDouble()) return v.toDouble();
+        if (v.isNull()) return std::numeric_limits<double>::quiet_NaN();
+    }
+    throw RandomCallError(nodeVal, QStringLiteral("%1 requires a numeric argument").arg(what));
+}
+
+QStringList orderedKwargKeys(const QJsonObject& node) {
+    const QJsonObject kw = node.value(QStringLiteral("kwargs")).toObject();
+    QStringList keys;
+    QSet<QString> seen;
+    for (const QJsonValue& k : node.value(QStringLiteral("_kwargOrder")).toArray()) {
+        const QString ks = k.toString();
+        if (kw.contains(ks) && !seen.contains(ks)) {
+            keys.append(ks);
+            seen.insert(ks);
+        }
+    }
+    for (auto it = kw.constBegin(); it != kw.constEnd(); ++it) {
+        if (!seen.contains(it.key())) keys.append(it.key());
+    }
+    return keys;
+}
+
 // ---------------------------------------------------------------- Validator
 
 class Validator {
@@ -331,6 +472,7 @@ private:
     EffectRegistry& reg_;
     QJsonArray diagnostics_;
     QMap<QString, QJsonValue> symbols_;
+    QSet<QString> randomLets_;
     QSet<QString> reportedAutomationCycles_;
     QStringList programSearchOrder_;
     int tempIndex_ = 0;
@@ -394,7 +536,9 @@ private:
         QSet<QString> authoredIds, claimedNames, givenNames;
         QMap<QString, int> occurrences;
         QMap<QString, QJsonValue> shadowed;  // name -> previous symbol (Undefined when absent)
+        QMap<QString, bool> shadowedRandomLets;
         QMap<QString, QJsonValue> overrides;  // the enclosing use's let arguments
+        QSet<QString> overrideRandomLets;
         QStringList keyScope;
         QString partScope;
         std::optional<uint32_t> scopeSeed;
@@ -406,6 +550,7 @@ private:
     };
     QVector<SavedPartState> partStates_;
     QMap<QString, QJsonValue> partOverrides_;
+    QSet<QString> partOverrideRandomLets_;
     void reserveElementIds(const QJsonValue& node);
     void recordLetElements(const QJsonValue& node, const QString& letKey);
     void nameElement(QJsonObject& step, const QJsonObject& original, const QJsonObject& call);
@@ -445,6 +590,22 @@ private:
     bool isStarterChain(const QJsonValue& node);
     QJsonValue substitute(const QJsonValue& node, const QStringList& resolving = {});
     QJsonValue substituteInternal(const QJsonValue& node, const QStringList& resolving);
+    QString letKeyOf(const QString& name, const QString& kind);
+    bool readsRandomLet(const QJsonValue& node) const;
+    QString drawParamName(const QString& opName, const QString& paramName) const;
+    QStringList choicesFor(const QJsonValue& effect, const QJsonValue& param) const;
+    QJsonArray resolveChoices(const QJsonObject& node) const;
+    uint32_t drawForRandom(const QJsonObject& node, uint32_t seed, const QString& baseKey,
+                           const QStringList& path) const;
+    QJsonValue resolveRandomPick(const QJsonObject& node, uint32_t seed, const QString& baseKey,
+                                 const QStringList& path) const;
+    QJsonValue resolveRandomCall(const QJsonObject& node, uint32_t seed, const QString& baseKey,
+                                 const QStringList& path) const;
+    QJsonValue resolveRandomNode(const QJsonValue& node, uint32_t seed, const QString& baseKey,
+                                 const QStringList& path) const;
+    QJsonValue resolveRandomAt(const QJsonValue& node, const QString& key,
+                               std::optional<uint32_t> seed = std::nullopt, bool absolute = false,
+                               const QString& nonFiniteCode = QString());
     void bindVar(const QJsonObject& v);
     static QJsonValue buildNamespaceSnapshot(const QJsonValue& callNamespace);
 
@@ -475,7 +636,7 @@ private:
     QJsonValue resolveArgs(QJsonArray& chain, const OpSpec& spec, const QJsonObject& call, const QString& opName,
                             const QJsonObject& original, QJsonObject& args, const QString& writeName,
                             QJsonArray* authoredInputs, bool* duplicateId, const QString& elementKey,
-                            QJsonObject& inheritedSeeds, QJsonArray& authoredSeeds);
+                            QJsonObject& inheritedSeeds, QJsonArray& authoredSeeds, QJsonObject& randomSources);
     void resolveSurfaceArg(QJsonArray& chain, const ParamDef& def, const QJsonValue& node, const QJsonObject& call,
                             QJsonObject& args, const QString& argKey, const QString& writeName);
     static bool isVecColorConstructor(const ParamDef& def, const QJsonValue& node);
@@ -894,10 +1055,9 @@ QSet<QString> Validator::authoredIdsIn(const QJsonValue& nodes) const {
 // The part a `use` names, checked against the use's arguments (reference
 // resolvePartTarget). A missing target returns an empty object.
 QJsonObject Validator::resolvePartTarget(const QJsonObject& use, const QString& useKey) {
-    Q_UNUSED(useKey);
     QStringList argNames;
     const QJsonObject kwargs = use.value(QStringLiteral("kwargs")).toObject();
-    for (const QString& key : kwargs.keys()) {
+    for (const QString& key : orderedKwargKeys(use)) {
         if (!key.startsWith(QLatin1Char('_'))) argNames.append(key);
     }
     auto lookUp = [&](const QJsonObject& ident) -> QJsonObject {
@@ -929,9 +1089,24 @@ QJsonObject Validator::resolvePartTarget(const QJsonObject& use, const QString& 
         }
         return decl;
     };
-    const QJsonValue target = use.value(QStringLiteral("target"));
+    QJsonValue target = use.value(QStringLiteral("target"));
+    if (nodeType(target) == NodeKind::Random) {
+        const QJsonObject randObj = target.toObject();
+        if (randObj.value(QStringLiteral("fn")).toString() != QStringLiteral("pick")) {
+            pushDiag(QStringLiteral("S012"), use, QStringLiteral("use() takes a part name, or pick() of part names"));
+            return QJsonObject();
+        }
+        for (const QJsonValue& arg : randObj.value(QStringLiteral("args")).toArray()) {
+            if (nodeType(arg) != NodeKind::Ident) {
+                pushDiag(QStringLiteral("S012"), use, QStringLiteral("use(pick(...)) takes part names"));
+                return QJsonObject();
+            }
+            lookUp(arg.toObject());
+        }
+        target = resolveRandomAt(target, draws::joinKey({useKey, QStringLiteral("part")}));
+    }
     if (nodeType(target) != NodeKind::Ident) {
-        if (!target.isUndefined()) {
+        if (!target.isUndefined() && !target.isNull()) {
             pushDiag(QStringLiteral("S012"), use, QStringLiteral("use() takes a part name, or pick() of part names"));
         }
         return QJsonObject();
@@ -947,28 +1122,11 @@ QJsonObject Validator::resolvePartTarget(const QJsonObject& use, const QString& 
     return decl;
 }
 
-static bool containsRandomSeed(const QJsonValue& value, bool inSeed = true) {
-    if (value.isArray()) {
-        for (const auto& child : value.toArray()) if (containsRandomSeed(child, inSeed)) return true;
-    } else if (value.isObject()) {
-        const auto object = value.toObject();
-        if (inSeed) {
-            const auto type = nodeType(value);
-            if (type == NodeKind::Random) return true;
-            if (type == NodeKind::Call && ast::isRandomFunction(object.value(QStringLiteral("name")).toString())) return true;
-        }
-        for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
-            if (containsRandomSeed(it.value(), inSeed || it.key() == QStringLiteral("_seed"))) return true;
-        }
-    }
-    return false;
-}
-
 std::optional<uint32_t> Validator::localSeed(const QJsonObject& call, const QJsonObject& original) {
     const auto node = call.value(QStringLiteral("kwargs")).toObject().value(QStringLiteral("_seed"));
     if (node.isUndefined()) return std::nullopt;
     const double value = node.toObject().value(QStringLiteral("value")).toDouble(-1);
-    if (containsRandomSeed(node)) {
+    if (containsRandom(node)) {
         pushDiag(QStringLiteral("S013"), original, QStringLiteral("A random call cannot set _seed: it must be a literal"));
     } else if (nodeType(node) != NodeKind::Number || !std::isfinite(value) || value != std::floor(value)
                || value < 0 || value > std::numeric_limits<uint32_t>::max()) {
@@ -982,6 +1140,7 @@ std::optional<uint32_t> Validator::localSeed(const QJsonObject& call, const QJso
 
 // Evaluate overrides at the use site, then enter the part's naming and draw scope.
 void Validator::enterPart(const QJsonObject& decl, const QJsonObject& use, const QString& useKey) {
+    const auto ownSeed = localSeed(use, use);
     SavedPartState saved;
     saved.authoredIds = authoredIds_;
     saved.claimedNames = claimedNames_;
@@ -998,14 +1157,29 @@ void Validator::enterPart(const QJsonObject& decl, const QJsonObject& use, const
     // body has arguments of its own and must not see or clobber them
     // (reference withPart keeps `overrides` per call).
     saved.overrides = partOverrides_;
+    saved.overrideRandomLets = partOverrideRandomLets_;
     saved.partInstance = partInstance_;
     partInstance_ = ++partInstances_;
     partOverrides_.clear();
+    partOverrideRandomLets_.clear();
+    const QSet<QString> outerRandomLets = randomLets_;
     const QJsonObject kwargs = use.value(QStringLiteral("kwargs")).toObject();
-    for (const QString& name : kwargs.keys()) {
+    for (const QString& name : orderedKwargKeys(use)) {
         if (name.startsWith(QLatin1Char('_'))) continue;
-        const QJsonValue resolved = substitute(kwargs.value(name));
-        if (!resolved.isUndefined()) partOverrides_.insert(name, resolved);
+        const QJsonValue writtenVal = kwargs.value(name);
+        QJsonValue resolved = substitute(cloneCompilerNode(writtenVal));
+        bool isRandomOverride = false;
+        if (containsRandom(resolved)) {
+            resolved = resolveRandomAt(resolved, draws::joinKey({useKey, QStringLiteral("arg:") + name}));
+            if (!resolved.isUndefined()) isRandomOverride = true;
+        } else if (nodeType(writtenVal) == NodeKind::Ident
+                   && outerRandomLets.contains(writtenVal.toObject().value(QStringLiteral("name")).toString())) {
+            isRandomOverride = true;
+        }
+        if (!resolved.isUndefined()) {
+            partOverrides_.insert(name, resolved);
+            if (isRandomOverride) partOverrideRandomLets_.insert(name);
+        }
     }
     for (const QJsonValue& itemVal : decl.value(QStringLiteral("body")).toArray()) {
         const QJsonObject item = itemVal.toObject();
@@ -1014,6 +1188,7 @@ void Validator::enterPart(const QJsonObject& decl, const QJsonObject& use, const
         if (!saved.shadowed.contains(name)) {
             saved.shadowed.insert(name, symbols_.contains(name) ? symbols_.value(name)
                                                                  : QJsonValue(QJsonValue::Undefined));
+            saved.shadowedRandomLets.insert(name, randomLets_.contains(name));
         }
     }
     partStates_.append(saved);
@@ -1024,8 +1199,8 @@ void Validator::enterPart(const QJsonObject& decl, const QJsonObject& use, const
     occurrences_.clear();
     ifCount_ = 0;
     letDeclarations_.clear();
-    if (const auto seed = localSeed(use, use)) {
-        scopeSeed_ = seed;
+    if (ownSeed) {
+        scopeSeed_ = ownSeed;
         keyScope_ = QStringList{QStringLiteral("part:") + decl.value(QStringLiteral("name")).toString()};
     } else {
         keyScope_.append(useKey);
@@ -1047,6 +1222,8 @@ void Validator::declarePartLet(const QJsonObject& item) {
         QScopedValueRollback<QMap<QString, int>> restore(occurrences_, {});
         recordLetElements(partOverrides_.value(name), letKey);
         symbols_.insert(name, partOverrides_.value(name));
+        if (partOverrideRandomLets_.contains(name)) randomLets_.insert(name);
+        else randomLets_.remove(name);
     }
 }
 
@@ -1068,8 +1245,11 @@ void Validator::leavePart() {
     for (auto it = saved.shadowed.constBegin(); it != saved.shadowed.constEnd(); ++it) {
         if (it.value().isUndefined()) symbols_.remove(it.key());
         else symbols_.insert(it.key(), it.value());
+        if (saved.shadowedRandomLets.value(it.key(), false)) randomLets_.insert(it.key());
+        else randomLets_.remove(it.key());
     }
     partOverrides_ = saved.overrides;
+    partOverrideRandomLets_ = saved.overrideRandomLets;
     partInstance_ = saved.partInstance;
 }
 
@@ -1332,6 +1512,34 @@ QJsonValue Validator::substituteInternal(const QJsonValue& nodeVal, const QStrin
         }
         return result;
     }
+    if (t == NodeKind::Random) {
+        QJsonObject mapped = node;
+        QJsonArray mappedArgs;
+        for (const QJsonValue& a : node.value(QStringLiteral("args")).toArray()) {
+            mappedArgs.append(substitute(a, resolving));
+        }
+        mapped.insert(QStringLiteral("args"), mappedArgs);
+        if (node.contains(QStringLiteral("kwargs"))) {
+            QJsonObject kw;
+            const QJsonObject srcKw = node.value(QStringLiteral("kwargs")).toObject();
+            for (auto it = srcKw.constBegin(); it != srcKw.constEnd(); ++it) {
+                kw.insert(it.key(), substitute(it.value(), resolving));
+            }
+            mapped.insert(QStringLiteral("kwargs"), kw);
+        }
+        return mapped;
+    }
+    if (t == NodeKind::Binary) {
+        QJsonObject mapped = node;
+        mapped.insert(QStringLiteral("left"), substitute(node.value(QStringLiteral("left")), resolving));
+        mapped.insert(QStringLiteral("right"), substitute(node.value(QStringLiteral("right")), resolving));
+        return mapped;
+    }
+    if (t == NodeKind::Unary) {
+        QJsonObject mapped = node;
+        mapped.insert(QStringLiteral("arg"), substitute(node.value(QStringLiteral("arg")), resolving));
+        return mapped;
+    }
     if (automationFields().contains(t)) {
         // Reference `{...node}` spread: the mapped automation node drops the
         // parser's non-enumerable position/id, exactly as the stripped clone
@@ -1369,22 +1577,417 @@ QJsonValue Validator::substituteInternal(const QJsonValue& nodeVal, const QStrin
     return nodeVal;
 }
 
+QString Validator::letKeyOf(const QString& name, const QString& kind) {
+    const QString scopeKey = keyScope_.join(QLatin1Char('/')) + QLatin1Char('|') + name + QLatin1Char('|') + kind;
+    const int k = ++letDeclarations_[scopeKey];
+    return k == 1 ? (QStringLiteral("let:") + name) : QStringLiteral("let:%1#%2").arg(name).arg(k);
+}
+
+bool Validator::readsRandomLet(const QJsonValue& nodeVal) const {
+    if (nodeVal.isArray()) {
+        for (const QJsonValue& item : nodeVal.toArray()) {
+            if (readsRandomLet(item)) return true;
+        }
+        return false;
+    }
+    if (!nodeVal.isObject()) return false;
+    const QJsonObject node = nodeVal.toObject();
+    if (node.value(QStringLiteral("type")).toString() == NodeKind::Ident
+        && randomLets_.contains(node.value(QStringLiteral("name")).toString())) {
+        return true;
+    }
+    for (auto it = node.constBegin(); it != node.constEnd(); ++it) {
+        if (it.key() == QStringLiteral("loc")) continue;
+        if (readsRandomLet(it.value())) return true;
+    }
+    return false;
+}
+
+QString Validator::drawParamName(const QString& opName, const QString& paramName) const {
+    const QJsonObject aliases = reg_.getParamAliases(opName);
+    if (!aliases.isEmpty()) {
+        for (const QString& oldName : reg_.paramAliasOrder(opName)) {
+            if (aliases.value(oldName).toString() == paramName) return oldName;
+        }
+    }
+    return paramName;
+}
+
+QStringList Validator::choicesFor(const QJsonValue& effectVal, const QJsonValue& paramVal) const {
+    const QJsonObject effect = effectVal.toObject();
+    const QString effectType = nodeType(effectVal);
+    QStringList candidates;
+    QString effectName;
+    if (effectType == NodeKind::Member && effect.value(QStringLiteral("path")).toArray().size() == 2) {
+        const QJsonArray path = effect.value(QStringLiteral("path")).toArray();
+        const QString full = path.at(0).toString() + QLatin1Char('.') + path.at(1).toString();
+        candidates.append(full);
+        effectName = full;
+    } else if (effectType == NodeKind::Ident) {
+        effectName = effect.value(QStringLiteral("name")).toString();
+        for (const QString& ns : programSearchOrder_) {
+            const QString candidate = ns + QLatin1Char('.') + effectName;
+            if (reg_.getOp(candidate) != nullptr) candidates.append(candidate);
+        }
+        if (candidates.size() > 1) {
+            throw RandomCallError(
+                effectVal,
+                QStringLiteral("choices(): effect name '%1' is ambiguous: %2")
+                    .arg(effectName, candidates.join(QStringLiteral(", "))));
+        }
+    } else {
+        throw RandomCallError(effectVal, QStringLiteral("choices() requires an effect name"));
+    }
+
+    const OpSpec* spec = candidates.isEmpty() ? nullptr : reg_.getOp(candidates.first());
+    if (spec == nullptr) {
+        throw RandomCallError(effectVal, QStringLiteral("choices(): unknown effect '%1'").arg(effectName));
+    }
+    if (nodeType(paramVal) != NodeKind::Ident) {
+        throw RandomCallError(paramVal, QStringLiteral("choices() requires a parameter name"));
+    }
+    const QString paramName = paramVal.toObject().value(QStringLiteral("name")).toString();
+    const ParamDef* found = nullptr;
+    for (const ParamDef& def : spec->args) {
+        if (def.name == paramName) {
+            found = &def;
+            break;
+        }
+    }
+    if (found == nullptr) {
+        throw RandomCallError(
+            paramVal,
+            QStringLiteral("choices(): effect '%1' has no parameter named '%2'").arg(effectName, paramName));
+    }
+    if (found->choiceOrder.isEmpty()) {
+        throw RandomCallError(
+            paramVal,
+            QStringLiteral("choices(): parameter '%1' of '%2' has no choices").arg(paramName, effectName));
+    }
+    return found->choiceOrder;
+}
+
+QJsonArray Validator::resolveChoices(const QJsonObject& node) const {
+    const QJsonArray args = node.value(QStringLiteral("args")).toArray();
+    if (args.size() != 2 || node.contains(QStringLiteral("kwargs"))) {
+        throw RandomCallError(node, QStringLiteral("choices(effect, parameter) requires an effect and a parameter"));
+    }
+    const QStringList names = choicesFor(args.at(0), args.at(1));
+    QJsonArray out;
+    for (const QString& n : names) {
+        QJsonObject ident{{QStringLiteral("type"), NodeKind::Ident}, {QStringLiteral("name"), n}};
+        out.append(withLoc(ident, node));
+    }
+    return out;
+}
+
+uint32_t Validator::drawForRandom(const QJsonObject& node, uint32_t seed, const QString& baseKey,
+                                  const QStringList& path) const {
+    const QJsonObject kw = node.value(QStringLiteral("kwargs")).toObject();
+    if (kw.contains(QStringLiteral("seed"))) {
+        const QJsonValue own = kw.value(QStringLiteral("seed"));
+        const QJsonValue ownVal = own.toObject().value(QStringLiteral("value"));
+        const double d = ownVal.toDouble(-1.0);
+        if (nodeType(own) != NodeKind::Number || !ownVal.isDouble() || !std::isfinite(d)
+            || std::floor(d) != d || d < 0.0 || d > 4294967295.0) {
+            throw RandomCallError(
+                own,
+                QStringLiteral("%1(seed:) must be a whole number from 0 to 4294967295")
+                    .arg(node.value(QStringLiteral("fn")).toString()),
+                nodeType(own) == NodeKind::Random ? QStringLiteral("S013") : QStringLiteral("S012"));
+        }
+        return draws::drawU32(static_cast<uint32_t>(d), draws::kPinKey);
+    }
+    QStringList segs;
+    if (!baseKey.isEmpty()) segs.append(baseKey);
+    segs.append(path);
+    return draws::drawU32(seed, draws::joinKey(segs));
+}
+
+QJsonValue Validator::resolveRandomPick(const QJsonObject& node, uint32_t seed, const QString& baseKey,
+                                        const QStringList& path) const {
+    for (const QString& key : orderedKwargKeys(node)) {
+        if (key != QStringLiteral("seed")) {
+            throw RandomCallError(node, QStringLiteral("pick() has no argument '%1'").arg(key));
+        }
+    }
+    QJsonArray items;
+    const QJsonArray args = node.value(QStringLiteral("args")).toArray();
+    for (int i = 0; i < args.size(); ++i) {
+        const QJsonValue arg = args.at(i);
+        if (nodeType(arg) == NodeKind::Random
+            && arg.toObject().value(QStringLiteral("fn")).toString() == QStringLiteral("choices")) {
+            if (symbols_.contains(QStringLiteral("choices"))) {
+                throw RandomCallError(arg, QStringLiteral("'choices' is a variable here and cannot be called"));
+            }
+            for (const QJsonValue& choice : resolveChoices(arg.toObject())) {
+                items.append(choice);
+            }
+        } else {
+            QStringList childPath = path;
+            childPath.append(draws::pathSegment::arg(i));
+            items.append(resolveRandomNode(arg, seed, baseKey, childPath));
+        }
+    }
+    if (items.isEmpty()) {
+        throw RandomCallError(node, QStringLiteral("pick() needs at least one value"));
+    }
+    const uint32_t u = drawForRandom(node, seed, baseKey, path);
+    try {
+        return items.at(draws::pickIndex(u, static_cast<int>(items.size())));
+    } catch (const std::out_of_range& e) {
+        throw RandomCallError(node, QString::fromUtf8(e.what()));
+    }
+}
+
+QJsonValue Validator::resolveRandomCall(const QJsonObject& node, uint32_t seed, const QString& baseKey,
+                                        const QStringList& path) const {
+    const QString fn = node.value(QStringLiteral("fn")).toString();
+    if (symbols_.contains(fn)) {
+        throw RandomCallError(node, QStringLiteral("'%1' is a variable here and cannot be called").arg(fn));
+    }
+    if (fn == QStringLiteral("choices")) {
+        (void)resolveChoices(node);
+        throw RandomCallError(
+            node, QStringLiteral("choices() produced a list where a single value was expected. Wrap it in pick()"));
+    }
+    if (fn == QStringLiteral("pick")) {
+        return resolveRandomPick(node, seed, baseKey, path);
+    }
+
+    QStringList names;
+    if (fn == QStringLiteral("rand") || fn == QStringLiteral("randInt")) {
+        names = {QStringLiteral("min"), QStringLiteral("max")};
+    } else if (fn == QStringLiteral("chance")) {
+        names = {QStringLiteral("p")};
+    } else if (fn == QStringLiteral("randColor")) {
+        names = {QStringLiteral("h"), QStringLiteral("s"), QStringLiteral("v")};
+    } else {
+        throw RandomCallError(node, QStringLiteral("unknown random function '%1'").arg(fn));
+    }
+
+    const QJsonArray args = node.value(QStringLiteral("args")).toArray();
+    if (args.size() > names.size()) {
+        throw RandomCallError(
+            node,
+            QStringLiteral("%1() takes at most %2 argument%3")
+                .arg(fn)
+                .arg(names.size())
+                .arg(names.size() == 1 ? QString() : QStringLiteral("s")));
+    }
+    QMap<QString, QJsonValue> bound;
+    for (int i = 0; i < args.size(); ++i) {
+        bound.insert(names.at(i), args.at(i));
+    }
+    const QJsonObject kw = node.value(QStringLiteral("kwargs")).toObject();
+    for (const QString& key : orderedKwargKeys(node)) {
+        if (key == QStringLiteral("seed")) continue;
+        if (!names.contains(key)) {
+            throw RandomCallError(node, QStringLiteral("%1() has no argument '%2'").arg(fn, key));
+        }
+        if (bound.contains(key)) {
+            throw RandomCallError(node, QStringLiteral("'%1' is passed twice to %2()").arg(key, fn));
+        }
+        bound.insert(key, kw.value(key));
+    }
+
+    QMap<QString, QJsonValue> value;
+    for (const QString& name : names) {
+        if (bound.contains(name)) {
+            QStringList childPath = path;
+            childPath.append(draws::pathSegment::named(name));
+            value.insert(name, resolveRandomNode(bound.value(name), seed, baseKey, childPath));
+        }
+    }
+
+    const uint32_t u = drawForRandom(node, seed, baseKey, path);
+    try {
+        if (fn == QStringLiteral("rand")) {
+            const bool hasMin = value.contains(QStringLiteral("min"));
+            const bool hasMax = value.contains(QStringLiteral("max"));
+            if (hasMin != hasMax) {
+                throw RandomCallError(node, QStringLiteral("rand(min, max) requires both bounds or neither"));
+            }
+            if (!hasMin) return withLoc(ast::number(draws::randFrom(u)), node);
+            const double minV = numberOf(value.value(QStringLiteral("min")), QStringLiteral("rand(min, max)"));
+            const double maxV = numberOf(value.value(QStringLiteral("max")), QStringLiteral("rand(min, max)"));
+            return withLoc(ast::number(draws::randFrom(u, minV, maxV)), node);
+        }
+        if (fn == QStringLiteral("randInt")) {
+            if (!value.contains(QStringLiteral("min")) || !value.contains(QStringLiteral("max"))) {
+                throw RandomCallError(node, QStringLiteral("randInt(min, max) requires exactly 2 arguments"));
+            }
+            const double minV = numberOf(value.value(QStringLiteral("min")), QStringLiteral("randInt(min, max)"));
+            const double maxV = numberOf(value.value(QStringLiteral("max")), QStringLiteral("randInt(min, max)"));
+            return withLoc(ast::number(draws::randIntFrom(u, minV, maxV)), node);
+        }
+        if (fn == QStringLiteral("chance")) {
+            if (!value.contains(QStringLiteral("p"))) {
+                throw RandomCallError(node, QStringLiteral("chance(p) requires a probability"));
+            }
+            const double p = numberOf(value.value(QStringLiteral("p")), QStringLiteral("chance(p)"));
+            QJsonObject out{{QStringLiteral("type"), NodeKind::Boolean},
+                            {QStringLiteral("value"), draws::chanceFrom(u, p)}};
+            return withLoc(out, node);
+        }
+        std::optional<double> hOpt;
+        std::optional<double> sOpt;
+        std::optional<double> vOpt;
+        if (value.contains(QStringLiteral("h"))) {
+            hOpt = numberOf(value.value(QStringLiteral("h")), QStringLiteral("randColor()"));
+        }
+        if (value.contains(QStringLiteral("s"))) {
+            sOpt = numberOf(value.value(QStringLiteral("s")), QStringLiteral("randColor()"));
+        }
+        if (value.contains(QStringLiteral("v"))) {
+            vOpt = numberOf(value.value(QStringLiteral("v")), QStringLiteral("randColor()"));
+        }
+        QJsonObject color{{QStringLiteral("type"), NodeKind::Color},
+                          {QStringLiteral("value"), draws::randColorRgbaFrom(u, hOpt, sOpt, vOpt)}};
+        return withLoc(color, node);
+    } catch (const std::out_of_range& e) {
+        throw RandomCallError(node, QString::fromUtf8(e.what()));
+    }
+}
+
+QJsonValue Validator::resolveRandomNode(const QJsonValue& nodeVal, uint32_t seed, const QString& baseKey,
+                                        const QStringList& path) const {
+    if (!nodeVal.isObject()) return nodeVal;
+    const QJsonObject node = nodeVal.toObject();
+    const QString t = node.value(QStringLiteral("type")).toString();
+    if (t == NodeKind::Random) {
+        return resolveRandomCall(node, seed, baseKey, path);
+    }
+    if (t == NodeKind::Binary) {
+        const QString op = node.value(QStringLiteral("op")).toString();
+        const QString opWhat = QStringLiteral("'%1'").arg(op);
+        QStringList p0 = path;
+        p0.append(draws::pathSegment::operand(0));
+        QStringList p1 = path;
+        p1.append(draws::pathSegment::operand(1));
+        const double left = numberOf(resolveRandomNode(node.value(QStringLiteral("left")), seed, baseKey, p0), opWhat);
+        const double right = numberOf(resolveRandomNode(node.value(QStringLiteral("right")), seed, baseKey, p1), opWhat);
+        double res = 0.0;
+        if (op == QStringLiteral("+")) res = left + right;
+        else if (op == QStringLiteral("-")) res = left - right;
+        else if (op == QStringLiteral("*")) res = left * right;
+        else if (op == QStringLiteral("/")) {
+            if (right == 0.0) {
+                throw RandomCallError(nodeVal, QStringLiteral("division by zero"), QStringLiteral("S012"), true);
+            }
+            res = left / right;
+        } else {
+            throw RandomCallError(nodeVal, QStringLiteral("unsupported operator '%1'").arg(op));
+        }
+        if (!std::isfinite(res)) {
+            throw RandomCallError(nodeVal, QStringLiteral("'%1' produced a non-finite number").arg(op),
+                                  QStringLiteral("S012"), true);
+        }
+        return withLoc(ast::number(res), node);
+    }
+    if (t == NodeKind::Unary) {
+        QStringList p0 = path;
+        p0.append(draws::pathSegment::operand(0));
+        const double val = numberOf(resolveRandomNode(node.value(QStringLiteral("arg")), seed, baseKey, p0),
+                                    QStringLiteral("'-'"));
+        return withLoc(ast::number(-val), node);
+    }
+    if (t == NodeKind::ArrayLiteral) {
+        QJsonObject resolved = node;
+        QJsonArray els;
+        const QJsonArray src = node.value(QStringLiteral("elements")).toArray();
+        for (int i = 0; i < src.size(); ++i) {
+            QStringList childPath = path;
+            childPath.append(draws::pathSegment::component(i));
+            els.append(resolveRandomNode(src.at(i), seed, baseKey, childPath));
+        }
+        resolved.insert(QStringLiteral("elements"), els);
+        return resolved;
+    }
+    if (t == NodeKind::Call) {
+        if (!isVectorCall(nodeVal)) return nodeVal;
+        QJsonObject resolved = node;
+        QJsonArray mappedArgs;
+        const QJsonArray srcArgs = node.value(QStringLiteral("args")).toArray();
+        for (int i = 0; i < srcArgs.size(); ++i) {
+            QStringList childPath = path;
+            childPath.append(draws::pathSegment::component(i));
+            mappedArgs.append(resolveRandomNode(srcArgs.at(i), seed, baseKey, childPath));
+        }
+        resolved.insert(QStringLiteral("args"), mappedArgs);
+        if (node.contains(QStringLiteral("kwargs"))) {
+            QJsonObject kw;
+            const QJsonObject srcKw = node.value(QStringLiteral("kwargs")).toObject();
+            for (const QString& key : orderedKwargKeys(node)) {
+                QStringList childPath = path;
+                childPath.append(draws::pathSegment::named(key));
+                kw.insert(key, resolveRandomNode(srcKw.value(key), seed, baseKey, childPath));
+            }
+            resolved.insert(QStringLiteral("kwargs"), kw);
+        }
+        return resolved;
+    }
+    const auto autoIt = automationDrawArguments().constFind(t);
+    if (autoIt != automationDrawArguments().constEnd()) {
+        QJsonObject resolved = node;
+        for (const auto& entry : autoIt.value()) {
+            if (node.contains(entry.first)) {
+                QStringList childPath = path;
+                childPath.append(draws::pathSegment::named(entry.second));
+                resolved.insert(entry.first, resolveRandomNode(node.value(entry.first), seed, baseKey, childPath));
+            }
+        }
+        return resolved;
+    }
+    return nodeVal;
+}
+
+QJsonValue Validator::resolveRandomAt(const QJsonValue& node, const QString& key,
+                                      std::optional<uint32_t> seed, bool absolute,
+                                      const QString& nonFiniteCode) {
+    draws_ = true;
+    const uint32_t effectiveSeed = seed.value_or(scopeSeed_.value_or(programSeed_));
+    const QString fullKey = absolute ? key : draws::joinKey(keyScope_ + QStringList{key});
+    try {
+        return resolveRandomNode(node, effectiveSeed, fullKey, {});
+    } catch (const RandomCallError& err) {
+        const QString code = (!nonFiniteCode.isEmpty() && err.nonFinite) ? nonFiniteCode : err.code;
+        pushDiag(code, err.node.isObject() ? err.node : node, QString::fromUtf8(err.what()));
+        return QJsonValue(QJsonValue::Undefined);
+    }
+}
+
 void Validator::bindVar(const QJsonObject& v) {
     const QString name = v.value(QStringLiteral("name")).toString();
     const QJsonValue written = v.value(QStringLiteral("expr"));
+    const QSet<QString> outerRandomLets = randomLets_;
+    bool isRandomLet = false;
     QString letKey;
-    if (nodeType(written) == NodeKind::Call || nodeType(written) == NodeKind::Chain) {
-        letKey = (keyScope_ + QStringList{QStringLiteral("let:") + name}).join(QLatin1Char('/'));
-        const int index = ++letDeclarations_[letKey];
-        if (index > 1) letKey += QLatin1Char('#') + QString::number(index);
+    const bool writtenEffect = (nodeType(written) == NodeKind::Call || nodeType(written) == NodeKind::Chain)
+        && !isVectorCall(written);
+    if (writtenEffect) {
+        letKey = draws::joinKey(keyScope_ + QStringList{letKeyOf(name, QStringLiteral("effect"))});
     }
     recordLetElements(written, letKey);
     // Reference declareVar: substitute(clone(v.expr), [v.name]) — the clone
     // drops the parser's private keys before the symbol tree is stored.
-    const QJsonValue expr = substitute(cloneCompilerNode(v.value(QStringLiteral("expr"))), {name});
-    if ((nodeType(expr) == NodeKind::Call || nodeType(expr) == NodeKind::Chain) && containsRandomSeed(expr, false)) {
-        pushDiag(QStringLiteral("S013"), v,
-                 QStringLiteral("Random calls in an effect held by a let are not supported yet: '%1'").arg(name));
+    QJsonValue expr = substitute(cloneCompilerNode(written), {name});
+    if ((nodeType(expr) == NodeKind::Call || nodeType(expr) == NodeKind::Chain) && !isVectorCall(expr)) {
+        if (callsHaveRandom(expr)) {
+            pushDiag(QStringLiteral("S013"), v,
+                     QStringLiteral("Random calls in an effect held by a let are not supported yet: '%1'").arg(name));
+        }
+        if (!writtenEffect) {
+            (void)letKeyOf(name, QStringLiteral("effect"));
+        }
+    } else if (containsRandom(expr)) {
+        const QJsonValue resolved = resolveRandomAt(expr, letKeyOf(name, QStringLiteral("value")));
+        if (resolved.isUndefined()) return;
+        expr = resolved;
+        isRandomLet = true;
+    } else if (nodeType(written) == NodeKind::Ident
+               && outerRandomLets.contains(written.toObject().value(QStringLiteral("name")).toString())) {
+        isRandomLet = true;
     }
     if (isStarterChain(expr)) {
         const QJsonValue head = firstChainCall(expr);
@@ -1420,6 +2023,8 @@ void Validator::bindVar(const QJsonObject& v) {
     } else {
         symbols_.insert(name, expr);
     }
+    if (isRandomLet) randomLets_.insert(name);
+    else randomLets_.remove(name);
 }
 
 QJsonValue Validator::buildNamespaceSnapshot(const QJsonValue& callNamespaceVal) {
@@ -1591,6 +2196,7 @@ QJsonArray Validator::compileBlock(const QJsonValue& body) {
     // rest of that block only, so a block cannot change how statements
     // outside it compile. Shadowed symbols are restored afterwards.
     QMap<QString, QJsonValue> shadowed;
+    QMap<QString, bool> shadowedRandomLets;
     for (const QJsonValue& sVal : body.toArray()) {
         const QJsonObject s = sVal.toObject();
         if (s.value(QStringLiteral("type")).toString() == NodeKind::VarAssign) {
@@ -1598,6 +2204,7 @@ QJsonArray Validator::compileBlock(const QJsonValue& body) {
             if (!shadowed.contains(name)) {
                 shadowed.insert(name, symbols_.contains(name) ? symbols_.value(name)
                                                               : QJsonValue(QJsonValue::Undefined));
+                shadowedRandomLets.insert(name, randomLets_.contains(name));
             }
             bindVar(s);
             // Kept as the parser node, like the top-level `vars` entries.
@@ -1610,6 +2217,8 @@ QJsonArray Validator::compileBlock(const QJsonValue& body) {
     for (auto it = shadowed.constBegin(); it != shadowed.constEnd(); ++it) {
         if (it.value().isUndefined()) symbols_.remove(it.key());
         else symbols_.insert(it.key(), it.value());
+        if (shadowedRandomLets.value(it.key(), false)) randomLets_.insert(it.key());
+        else randomLets_.remove(it.key());
     }
     return result;
 }
@@ -1622,33 +2231,46 @@ QJsonArray Validator::compileBlock(const QJsonValue& body) {
 QJsonValue Validator::compileStmt(const QJsonObject& stmt) {
     const QString t = stmt.value(QStringLiteral("type")).toString();
     if (t == NodeKind::IfStmt) {
-        reportReadsBeforeLet(stmt.value(QStringLiteral("condition")));
-        const QJsonValue cond = evalCondition(stmt.value(QStringLiteral("condition")));
-        const QString key = QStringLiteral("if_%1/b").arg(++ifCount_);
+        const QString ifKey = QStringLiteral("if_%1").arg(++ifCount_);
+        const auto resolveCondition = [&](const QJsonValue& condition, int k) -> QJsonValue {
+            if (!containsRandom(condition)) return condition;
+            const QJsonValue resolved = resolveRandomAt(
+                substitute(cloneCompilerNode(condition)),
+                draws::joinKey({ifKey, QStringLiteral("cond%1").arg(k)}));
+            if (resolved.isUndefined()) {
+                return QJsonObject{{QStringLiteral("type"), NodeKind::Boolean}, {QStringLiteral("value"), false}};
+            }
+            return resolved;
+        };
+        const QString key = ifKey + QStringLiteral("/b");
         int index = 0;
         const auto inBranch = [&](const QJsonValue& block) {
             QScopedValueRollback<QStringList> restore(keyScope_);
             keyScope_.append(key + QString::number(index++));
             return compileBlock(block);
         };
+        reportReadsBeforeLet(stmt.value(QStringLiteral("condition")));
+        const QJsonValue cond = evalCondition(resolveCondition(stmt.value(QStringLiteral("condition")), 0));
         const QJsonArray thenBranch = inBranch(stmt.value(QStringLiteral("then")));
         QJsonArray elif;
+        int branch = 0;
         for (const QJsonValue& e : stmt.value(QStringLiteral("elif")).toArray()) {
+            ++branch;
             const QJsonObject eo = e.toObject();
             reportReadsBeforeLet(eo.value(QStringLiteral("condition")));
             QJsonObject entry;
-            entry.insert(QStringLiteral("cond"), evalCondition(eo.value(QStringLiteral("condition"))));
+            entry.insert(QStringLiteral("cond"), evalCondition(resolveCondition(eo.value(QStringLiteral("condition")), branch)));
             entry.insert(QStringLiteral("then"), inBranch(eo.value(QStringLiteral("then"))));
             elif.append(entry);
         }
         const QJsonArray elseBranch = inBranch(stmt.value(QStringLiteral("else")));
-        QJsonObject branch;
-        branch.insert(QStringLiteral("type"), QStringLiteral("Branch"));
-        branch.insert(QStringLiteral("cond"), cond);
-        branch.insert(QStringLiteral("then"), thenBranch);
-        branch.insert(QStringLiteral("elif"), elif);
-        branch.insert(QStringLiteral("else"), elseBranch);
-        return branch;
+        QJsonObject branchObj;
+        branchObj.insert(QStringLiteral("type"), QStringLiteral("Branch"));
+        branchObj.insert(QStringLiteral("cond"), cond);
+        branchObj.insert(QStringLiteral("then"), thenBranch);
+        branchObj.insert(QStringLiteral("elif"), elif);
+        branchObj.insert(QStringLiteral("else"), elseBranch);
+        return branchObj;
     }
     if (t == NodeKind::Break || t == NodeKind::Continue) {
         QJsonObject node;
@@ -1822,6 +2444,10 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
                 pushDiag(QStringLiteral("S001"), originalVal,
                           QStringLiteral("read() is a starter node and cannot be chained inline. Use standalone "
                                          "read() to start a new chain."));
+                continue;
+            }
+            if (containsRandom(original.value(QStringLiteral("surface")))) {
+                pushDiag(QStringLiteral("S013"), originalVal, QStringLiteral("A random call cannot choose a surface"));
                 continue;
             }
             const QJsonValue surface = toSurface(original.value(QStringLiteral("surface")));
@@ -2111,10 +2737,11 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
         QJsonObject step;
         step.insert(QStringLiteral("op"), opName);
         nameElement(step, original, call);
-        // Seed-bearing effects moved by migration-entries.js revision 2
-        // still draw under the first name (drawKeyEffectName).
+        // Effects moved by migration-entries.js revision 2 still draw under
+        // their first name (drawKeyEffectName).
         QString drawOp = opName;
         if (opName == QStringLiteral("filter.kaleido") || opName == QStringLiteral("filter.cellRefract")
+                || opName == QStringLiteral("filter.refract")
                 || opName == QStringLiteral("mixer.composite") || opName == QStringLiteral("mixer.coalesce")) {
             drawOp = QStringLiteral("classicNoisedeck.") + opName.section(QLatin1Char('.'), 1);
         }
@@ -2127,7 +2754,9 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
             elementKey = drawOp;
         } else if (!binding.key.isEmpty()) {
             QString key = binding.key;
-            if (binding.partInstance != partInstance_) key = partScope_ + QStringLiteral("/outer/") + key;
+            if (binding.partInstance != partInstance_) {
+                key = draws::joinKey({partScope_, QStringLiteral("outer"), key});
+            }
             const auto id = literalElementId(call.value(QStringLiteral("kwargs")).toObject().value(QStringLiteral("_id")));
             elementKey = key + QLatin1Char('/') + drawOp + QLatin1Char('@') + (id.isEmpty() ? binding.occurrence : id);
         } else if (!valueKey_.isEmpty()) {
@@ -2140,8 +2769,10 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
         if (seed) args.insert(QStringLiteral("_seed"), static_cast<qint64>(*seed));
         QJsonObject inheritedSeeds;
         QJsonArray authoredSeeds;
+        QJsonObject randomSources;
         const QJsonValue argSources = resolveArgs(chain, *spec, call, opName, original, args, writeName,
-                                                   authoredInputsPtr, &duplicateId, elementKey, inheritedSeeds, authoredSeeds);
+                                                   authoredInputsPtr, &duplicateId, elementKey, inheritedSeeds,
+                                                   authoredSeeds, randomSources);
 
         const int idx = tempIndex_++;
         step.insert(QStringLiteral("args"), args);
@@ -2169,6 +2800,7 @@ int Validator::processChain(QJsonArray& chain, const QJsonArray& calls, int inpu
             step.insert(QStringLiteral("rawKwargs"), (fromLet ? original : call).value(QStringLiteral("kwargs")));
         }
         if (!argSources.isUndefined()) step.insert(QStringLiteral("argSources"), argSources);
+        if (!randomSources.isEmpty()) step.insert(QStringLiteral("randomSources"), randomSources);
         chain.append(step);
         current = idx;
     }
@@ -2186,7 +2818,8 @@ bool matchesRefPattern(const QString& name, const QString& prefix) {
 QJsonValue Validator::resolveArgs(QJsonArray& chain, const OpSpec& spec, const QJsonObject& call,
                                    const QString& opName, const QJsonObject& original, QJsonObject& args,
                                    const QString& writeName, QJsonArray* authoredInputs, bool* duplicateId,
-                                   const QString& elementKey, QJsonObject& inheritedSeeds, QJsonArray& authoredSeeds) {
+                                   const QString& elementKey, QJsonObject& inheritedSeeds, QJsonArray& authoredSeeds,
+                                   QJsonObject& randomSources) {
     const bool hasKw = call.contains(QStringLiteral("kwargs"));
     QJsonObject kw = hasKw ? call.value(QStringLiteral("kwargs")).toObject() : QJsonObject();
     const QJsonArray callArgs = call.value(QStringLiteral("args")).toArray();
@@ -2227,6 +2860,7 @@ QJsonValue Validator::resolveArgs(QJsonArray& chain, const OpSpec& spec, const Q
                 || def.type == QStringLiteral("geometry"))) {
             authoredInputs->append(def.name);
         }
+        const QJsonValue rawNode = node;
         node = substitute(node);
         const QString argKey = def.name;
         if (fromKeyword) seen.insert(def.name);
@@ -2249,6 +2883,28 @@ QJsonValue Validator::resolveArgs(QJsonArray& chain, const OpSpec& spec, const Q
                 args.insert(argKey, QJsonValue(QJsonValue::Null));
                 continue;
             }
+        }
+        if (nodeType(node) == NodeKind::Func
+            && sourceCallsRandom(node.toObject().value(QStringLiteral("src")).toString())) {
+            pushDiag(QStringLiteral("S013"), original,
+                     QStringLiteral("A random call cannot be evaluated at run time, in '%1' of %2()")
+                         .arg(def.name, call.value(QStringLiteral("name")).toString()));
+            node = QJsonValue(QJsonValue::Undefined);
+        }
+        if (!node.isUndefined() && containsRandom(node)) {
+            const QJsonValue source = stripPrivateCompilerKeys(node);
+            const QString key = draws::joinKey({elementKey, drawParamName(opName, def.name)});
+            node = resolveRandomAt(node, key, scopeSeed_.value_or(programSeed_), true,
+                                   def.type == QStringLiteral("int") ? QStringLiteral("S016") : QString());
+            if (!node.isUndefined()) {
+                randomSources.insert(argKey, source);
+            }
+        } else if (!node.isUndefined() && readsRandomLet(rawNode)
+                   && (def.type == QStringLiteral("color") || def.type == QStringLiteral("boolean")
+                       || def.type == QStringLiteral("vec2") || def.type == QStringLiteral("vec3")
+                       || def.type == QStringLiteral("vec4")
+                       || automationFields().contains(nodeType(node)))) {
+            randomSources.insert(argKey, stripPrivateCompilerKeys(rawNode));
         }
 
         // array literal -- additive numeric input form.
@@ -2273,16 +2929,7 @@ QJsonValue Validator::resolveArgs(QJsonArray& chain, const OpSpec& spec, const Q
         const QString ty = def.type;
         if (ty == QStringLiteral("surface")) {
             // A renamed input keeps its original draw key.
-            QString parameter = argKey;
-            const auto aliases = reg_.getParamAliases(opName);
-            if (!aliases.isEmpty()) {
-                for (const auto& old : reg_.paramAliasOrder(opName)) {
-                    if (aliases.value(old).toString() == argKey) {
-                        parameter = old;
-                        break;
-                    }
-                }
-            }
+            const QString parameter = drawParamName(opName, argKey);
             QScopedValueRollback<QString> restoreKey(valueKey_, elementKey + QLatin1Char('/') + parameter);
             resolveSurfaceArg(chain, def, node, call, args, argKey, writeName);
         } else if (isVecColorConstructor(def, node)) {
@@ -2342,6 +2989,9 @@ QJsonValue Validator::resolveArgs(QJsonArray& chain, const OpSpec& spec, const Q
     // _skip meta-argument (reference/02 SS6.14).
     if (hasKw && kw.contains(QStringLiteral("_skip"))) {
         const QJsonValue skipNode = kw.value(QStringLiteral("_skip"));
+        if (containsRandom(skipNode)) {
+            pushDiag(QStringLiteral("S013"), original, QStringLiteral("A random call cannot set _skip"));
+        }
         args.insert(QStringLiteral("_skip"),
                      nodeType(skipNode) == NodeKind::Boolean && skipNode.toObject().value(QStringLiteral("value")).toBool());
         seen.insert(QStringLiteral("_skip"));

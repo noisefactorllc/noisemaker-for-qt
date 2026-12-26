@@ -102,24 +102,66 @@ QString sanitizeEnumName(const QString& name) {
 // values) and correctly skips NESTED object/array values without
 // mistaking their own keys for direct children of the target object.
 // Returns an empty list if `key` is not found as a top-level object value.
-QStringList objectKeyOrder(const QString& text, const QString& key) {
-    QStringList keys;
-    const QString marker = QStringLiteral("\"%1\"").arg(key);
-    int markerIdx = text.indexOf(marker);
-    if (markerIdx < 0) return keys;
-    int openBrace = text.indexOf(QLatin1Char('{'), markerIdx + marker.size());
-    // Reject if something other than optional whitespace/':' sits between
-    // the key and the '{' (defensive; the generated files are always
-    // "key": { ... } with no intervening content).
-    for (int i = markerIdx + marker.size(); i < openBrace; ++i) {
-        const QChar c = text.at(i);
-        if (c != QLatin1Char(':') && !c.isSpace()) return keys;
-    }
-    if (openBrace < 0) return keys;
-
+// Returns the index of the opening '{' of a direct object-valued child key
+// inside the JSON object whose opening '{' sits at `openBrace`, or -1.
+int findChildObjectBrace(const QString& text, int openBrace, const QString& targetKey) {
+    const int n = text.size();
+    if (openBrace < 0 || openBrace >= n || text.at(openBrace) != QLatin1Char('{')) return -1;
     int i = openBrace + 1;
     int depth = 1;
+    while (i < n && depth > 0) {
+        const QChar c = text.at(i);
+        if (c == QLatin1Char('"')) {
+            const int stringStart = i;
+            ++i;
+            while (i < n) {
+                if (text.at(i) == QLatin1Char('\\')) {
+                    i += 2;
+                    continue;
+                }
+                if (text.at(i) == QLatin1Char('"')) {
+                    ++i;
+                    break;
+                }
+                ++i;
+            }
+            if (depth == 1) {
+                int j = i;
+                while (j < n && text.at(j).isSpace()) ++j;
+                if (j < n && text.at(j) == QLatin1Char(':')) {
+                    const QString keyName = text.mid(stringStart + 1, i - stringStart - 2);
+                    if (keyName == targetKey) {
+                        ++j;
+                        while (j < n && text.at(j).isSpace()) ++j;
+                        return (j < n && text.at(j) == QLatin1Char('{')) ? j : -1;
+                    }
+                }
+            }
+            continue;
+        }
+        if (c == QLatin1Char('{') || c == QLatin1Char('[')) {
+            ++depth;
+            ++i;
+            continue;
+        }
+        if (c == QLatin1Char('}') || c == QLatin1Char(']')) {
+            --depth;
+            ++i;
+            continue;
+        }
+        ++i;
+    }
+    return -1;
+}
+
+// Returns the direct keys (in source declaration order) of the JSON object whose
+// opening '{' sits at `openBrace`.
+QStringList directObjectKeys(const QString& text, int openBrace) {
+    QStringList keys;
     const int n = text.size();
+    if (openBrace < 0 || openBrace >= n || text.at(openBrace) != QLatin1Char('{')) return keys;
+    int i = openBrace + 1;
+    int depth = 1;
     while (i < n && depth > 0) {
         const QChar c = text.at(i);
         if (c == QLatin1Char('"')) {
@@ -158,6 +200,12 @@ QStringList objectKeyOrder(const QString& text, const QString& key) {
         ++i;
     }
     return keys;
+}
+
+QStringList objectKeyOrder(const QString& text, const QString& key) {
+    const int rootOpen = text.indexOf(QLatin1Char('{'));
+    if (rootOpen < 0) return {};
+    return directObjectKeys(text, findChildObjectBrace(text, rootOpen, key));
 }
 
 } // namespace
@@ -334,8 +382,11 @@ void EffectRegistry::registerEffect(const QByteArray& rawJson) {
     // text (see effect_registry.h's rawJson() doc comment).
     rawJson_.insert(opName, rawJson);
 
+    const QString rawText = QString::fromUtf8(rawJson);
+    const int rootOpen = rawText.indexOf(QLatin1Char('{'));
+    const int globalsOpen = findChildObjectBrace(rawText, rootOpen, QStringLiteral("globals"));
     const QJsonObject globals = def.value(QStringLiteral("globals")).toObject();
-    QStringList orderedKeys = objectKeyOrder(QString::fromUtf8(rawJson), QStringLiteral("globals"));
+    QStringList orderedKeys = directObjectKeys(rawText, globalsOpen);
     if (orderedKeys.size() != globals.size()) {
         // Defensive fallback (should not happen for a well-formed generated
         // definition -- PORTING-GUIDE.md rule 2). An alphabetical order is
@@ -413,7 +464,17 @@ void EffectRegistry::registerEffect(const QByteArray& rawJson) {
         pd.uniformValue = gspec.value(QStringLiteral("uniform"));
         // Verbatim (incl. ':' group headers) -- the ops-dump consumer; NOT
         // the same filtering as the enum-registration loop above.
-        if (hasChoicesField) pd.choicesValue = choicesVal;
+        if (hasChoicesField) {
+            pd.choicesValue = choicesVal;
+            const QJsonObject choicesObj = choicesVal.toObject();
+            const int globalOpen = findChildObjectBrace(rawText, globalsOpen, key);
+            const int choicesOpen = findChildObjectBrace(rawText, globalOpen, QStringLiteral("choices"));
+            QStringList orderedChoices = directObjectKeys(rawText, choicesOpen);
+            if (orderedChoices.size() != choicesObj.size()) orderedChoices = choicesObj.keys();
+            for (const QString& cname : orderedChoices) {
+                if (!cname.endsWith(QLatin1Char(':'))) pd.choiceOrder.append(cname);
+            }
+        }
         const QJsonValue defaultFromVal = gspec.value(QStringLiteral("defaultFrom"));
         if (defaultFromVal.isString()) pd.defaultFromValue = defaultFromVal;
         pd.inheritsSeed = gspec.value(QStringLiteral("inheritsSeed")).toBool(false);

@@ -96,6 +96,8 @@ struct ParamDef {
                                // (incl. ':' group-header entries) -- the
                                // ops-dump consumer; NOT the same filtering
                                // as enum registration (see .cpp).
+    QStringList choiceOrder;   // globals[key].choices keys in declaration order,
+                               // excluding ':' UI group headers (used by choices()).
     QJsonValue defaultFromValue = QJsonValue(QJsonValue::Undefined); // globals[key].defaultFrom
     bool inheritsSeed = false; // globals[key].inheritsSeed
 

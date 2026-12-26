@@ -42,6 +42,8 @@ const QMap<QString, DiagnosticInfo>& diagTable() {
         {QStringLiteral("S009"), {"Too many positional arguments", "error", "semantic"}},
         {QStringLiteral("S010"), {"Duplicate element id", "warning", "semantic"}},
         {QStringLiteral("S011"), {"Element id in a let value used more than once", "error", "semantic"}},
+        {QStringLiteral("S012"), {"Invalid random call", "error", "semantic"}},
+        {QStringLiteral("S013"), {"Random call not allowed here", "error", "semantic"}},
         {QStringLiteral("S014"), {"Key name taken by an _id", "warning", "semantic"}},
         {QStringLiteral("S016"), {"Invalid integer parameter value", "error", "semantic"}},
         {QStringLiteral("R001"), {"Runtime error", "error", "runtime"}},

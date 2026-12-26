@@ -250,6 +250,187 @@ void testScopedSeeds() {
     }
 }
 
+void testRandomCalls() {
+    const auto approx = [](double a, double b) {
+        return std::fabs(a - b) <= 1e-12 * std::max({1.0, std::fabs(a), std::fabs(b)});
+    };
+    const auto program = [](const QString& body, bool seeded = true) {
+        return validateSrc(QStringLiteral("search synth, filter, mixer\n")
+            + (seeded ? QStringLiteral("seed 5\n") : QString())
+            + body + QStringLiteral("\nrender(o0)\n"));
+    };
+
+    // 1. Core random calls: rand (positional & kwarg), randInt, chance, pick(choices(...))
+    try {
+        const auto out = program(QStringLiteral(
+            "noise(scaleX: rand(1, 50), scaleY: rand(min: 2, max: 10), octaves: randInt(1, 6), "
+            "ridges: chance(0.5), loopOffset: pick(choices(noise, loopOffset))).write(o0)"));
+        const QJsonObject a = args(out, 0, 0);
+        const QJsonObject rs = step(out, 0, 0).value(QStringLiteral("randomSources")).toObject();
+        check(diags(out).isEmpty(), "rand/randInt/chance/pick(choices) validates cleanly");
+        check(out.value(QStringLiteral("draws")).toBool(false), "random call marks program draws: true");
+        check(approx(a.value(QStringLiteral("scaleX")).toDouble(), 35.44860678911209),
+              "rand(1, 50) matches pinned draw");
+        check(approx(a.value(QStringLiteral("scaleY")).toDouble(), 5.2377610206604),
+              "rand(min: 2, max: 10) matches pinned draw");
+        check(a.value(QStringLiteral("octaves")).toDouble() == 6.0,
+              "randInt(1, 6) matches pinned draw");
+        check(a.value(QStringLiteral("ridges")).toBool(true) == false,
+              "chance(0.5) matches pinned draw");
+        check(a.value(QStringLiteral("loopOffset")).toDouble() == 60.0,
+              "pick(choices(noise, loopOffset)) honors declaration order and matches pinned draw");
+        check(rs.contains(QStringLiteral("scaleX")) && rs.contains(QStringLiteral("scaleY"))
+                  && rs.contains(QStringLiteral("octaves")) && rs.contains(QStringLiteral("ridges"))
+                  && rs.contains(QStringLiteral("loopOffset")),
+              "randomSources preserves authored random expressions");
+    } catch (const std::exception& e) {
+        check(false, e.what());
+    }
+
+    // 2. randColor with fixed s/v kwargs
+    try {
+        const auto out = program(QStringLiteral("solid(color: randColor(s: 1, v: 1)).write(o0)"));
+        const QJsonArray c = args(out, 0, 0).value(QStringLiteral("color")).toArray();
+        check(diags(out).isEmpty() && c.size() == 4
+                  && approx(c.at(0).toDouble(), 0.8) && approx(c.at(1).toDouble(), 1.0)
+                  && approx(c.at(2).toDouble(), 0.0) && approx(c.at(3).toDouble(), 1.0),
+              "randColor(s: 1, v: 1) matches pinned RGBA draw");
+    } catch (const std::exception& e) {
+        check(false, e.what());
+    }
+
+    // 3. Unary -rand, binary arithmetic, call-level seed: pin, swapped randInt bounds
+    try {
+        const auto out = program(QStringLiteral(
+            "noise(scaleX: -rand(1, 5) + 10, scaleY: rand(1, 5, seed: 42), octaves: randInt(6, 1)).write(o0)"));
+        const QJsonObject a = args(out, 0, 0);
+        check(diags(out).isEmpty(), "unary -rand + arithmetic + seed: pin + swapped randInt validates cleanly");
+        check(approx(a.value(QStringLiteral("scaleX")).toDouble(), 8.045440912246704),
+              "-rand(1, 5) + 10 matches pinned draw");
+        check(approx(a.value(QStringLiteral("scaleY")).toDouble(), 2.3511428833007812),
+              "rand(1, 5, seed: 42) draws from PIN_KEY");
+        check(a.value(QStringLiteral("octaves")).toDouble() == 6.0,
+              "randInt(6, 1) swaps bounds and matches pinned draw");
+    } catch (const std::exception& e) {
+        check(false, e.what());
+    }
+
+    // 4. Value/effect let independence, random let randomSources, nested surface arg scope
+    try {
+        const auto out = program(QStringLiteral(
+            "let a = noise()\nlet a = randInt(2, 6) * 10\nlet c = randColor()\n"
+            "solid(color: c).blendMode(blendTex: noise(scaleX: rand(1, 5))).write(o0)"));
+        const QJsonArray c = args(out, 0, 0).value(QStringLiteral("color")).toArray();
+        const QJsonObject solidRs = step(out, 0, 0).value(QStringLiteral("randomSources")).toObject();
+        const double nestedScale = args(out, 0, 1).value(QStringLiteral("scaleX")).toDouble();
+        check(diags(out).isEmpty(), "let value + nested surface random validates cleanly");
+        check(c.size() == 4
+                  && approx(c.at(0).toDouble(), 0.27450980392156865)
+                  && approx(c.at(1).toDouble(), 0.24705882352941178)
+                  && approx(c.at(2).toDouble(), 0.19607843137254902),
+              "let c = randColor() resolves at let:c key");
+        check(solidRs.value(QStringLiteral("color")).toObject().value(QStringLiteral("type")) == QStringLiteral("Ident")
+                  && solidRs.value(QStringLiteral("color")).toObject().value(QStringLiteral("name")) == QStringLiteral("c"),
+              "color arg reading random let records randomSources");
+        check(approx(nestedScale, 3.8144068717956543),
+              "inline surface noise(scaleX: rand(1, 5)) draws under renamed param key");
+    } catch (const std::exception& e) {
+        check(false, e.what());
+    }
+
+    // 5. use(pick(p1, p2)), use(p, s: rand(...)), if (chance(...)), vec4/array/osc random args, unseeded
+    try {
+        const auto out = program(QStringLiteral(
+            "part p1 { noise(scaleX: 10) }\npart p2 { noise(scaleX: 20) }\nuse(pick(p1, p2)).write(o0)"));
+        check(diags(out).isEmpty() && args(out, 0, 0).value(QStringLiteral("scaleX")).toDouble() == 20.0
+                  && args(out, 0, 0).value(QStringLiteral("seed")).toDouble() == 10.0,
+              "use(pick(p1, p2)) selects pinned part and scope");
+        const auto useArg = program(QStringLiteral(
+            "part p { let s = 1\nnoise(scaleX: s) }\nuse(p, s: rand(5, 25)).write(o0)"));
+        check(diags(useArg).isEmpty()
+                  && approx(args(useArg, 0, 0).value(QStringLiteral("scaleX")).toObject()
+                                .value(QStringLiteral("value")).toDouble(),
+                            6.2553369998931885),
+              "use(p, s: rand(5, 25)) draws override under useKey/arg:s");
+        const auto ifRand = program(QStringLiteral(
+            "if (chance(0.5)) {\nnoise(scaleX: rand(1, 10)).write(o0)\n} else {\n"
+            "noise(scaleX: rand(10, 20)).write(o0)\n}"));
+        const QJsonObject branchPlan = ifRand.value(QStringLiteral("plans")).toArray().at(0).toObject();
+        const double thenScale = branchPlan.value(QStringLiteral("then")).toArray().at(0).toObject()
+            .value(QStringLiteral("chain")).toArray().at(0).toObject()
+            .value(QStringLiteral("args")).toObject().value(QStringLiteral("scaleX")).toDouble();
+        const double elseScale = branchPlan.value(QStringLiteral("else")).toArray().at(0).toObject()
+            .value(QStringLiteral("chain")).toArray().at(0).toObject()
+            .value(QStringLiteral("args")).toObject().value(QStringLiteral("scaleX")).toDouble();
+        check(diags(ifRand).isEmpty() && branchPlan.value(QStringLiteral("cond")).toBool(true) == false
+                  && approx(thenScale, 5.096868813037872) && approx(elseScale, 13.315600752830505),
+              "if (chance(0.5)) resolves condition and branch draws at if_1/cond0 and b0/b1");
+        const auto composite = program(QStringLiteral(
+            "solid(color: vec4(rand(0, 1), 0.5, 0.25, 1)).write(o0)\n"
+            "solid(color: [rand(0, 1), 0.5, 0.25, 1]).write(o1)\n"
+            "noise(scaleX: osc(min: rand(0, 0.5), max: 1)).write(o2)"));
+        check(diags(composite).isEmpty()
+                  && approx(args(composite, 0, 0).value(QStringLiteral("color")).toArray().at(0).toDouble(),
+                            0.16819530725479126)
+                  && approx(args(composite, 1, 0).value(QStringLiteral("color")).toArray().at(0).toDouble(),
+                            0.9136442542076111)
+                  && approx(args(composite, 2, 0).value(QStringLiteral("scaleX")).toObject()
+                                .value(QStringLiteral("min")).toDouble(),
+                            0.3618503212928772),
+              "vec4(), array literal, and osc() resolve nested random draws");
+        const auto unseeded = program(QStringLiteral("noise(scaleX: rand(1, 10)).write(o0)"), false);
+        check(diags(unseeded).isEmpty() && unseeded.value(QStringLiteral("draws")).toBool(false),
+              "unseeded program with rand() draws from seed 0 and sets draws: true");
+    } catch (const std::exception& e) {
+        check(false, e.what());
+    }
+
+    // 6. Error diagnostics: S012, S013, S016
+    try {
+        check(anyDiagCode(program(QStringLiteral("noise(scaleX: rand(1)).write(o0)")), QStringLiteral("S012")),
+              "rand(1) single-bound arity emits S012");
+        check(anyDiagCode(program(QStringLiteral("noise(scaleX: pick()).write(o0)")), QStringLiteral("S012")),
+              "empty pick() emits S012");
+        check(anyDiagCode(program(QStringLiteral("noise(loopOffset: choices(noise, loopOffset)).write(o0)")),
+                          QStringLiteral("S012")),
+              "bare choices() outside pick() emits S012");
+        check(anyDiagCode(program(QStringLiteral("let rand = 2\nnoise(scaleX: rand(1, 5)).write(o0)")),
+                          QStringLiteral("S012")),
+              "shadowed random function name emits S012");
+        check(anyDiagCode(program(QStringLiteral("read(pick(o0, o1)).write(o0)")), QStringLiteral("S013")),
+              "read(pick(...)) emits S013");
+        check(anyDiagCode(program(QStringLiteral("noise(_skip: chance(0.5)).write(o0)")), QStringLiteral("S013")),
+              "_skip: chance(...) emits S013");
+        check(anyDiagCode(program(QStringLiteral("noise(scaleX: () => rand(1, 5)).write(o0)")), QStringLiteral("S013")),
+              "runtime arrow function calling rand() emits S013");
+        check(anyDiagCode(program(QStringLiteral("let n = noise(scaleX: rand(1, 5))\nn().write(o0)")),
+                          QStringLiteral("S013")),
+              "effect let with random arg emits S013");
+        check(anyDiagCode(program(QStringLiteral("noise(scaleX: rand(1, 5, seed: randInt(1, 2))).write(o0)")),
+                          QStringLiteral("S013")),
+              "random call in seed: kwarg emits S013");
+        check(anyDiagCode(program(QStringLiteral("noise(octaves: rand(1, 2) / 0).write(o0)")), QStringLiteral("S016")),
+              "division by zero in int parameter emits S016");
+        check(anyDiagCode(program(QStringLiteral("noise(scaleX: rand(1, 2) / 0).write(o0)")), QStringLiteral("S012")),
+              "division by zero in float parameter emits S012");
+    } catch (const std::exception& e) {
+        check(false, e.what());
+    }
+
+    // 7. End-to-end compileGraphJson smoke check
+    try {
+        const auto graph = nm::compileGraphJson(QStringLiteral(
+            "search synth\nseed 5\nnoise(scaleX: rand(1, 50), octaves: randInt(1, 6)).write(o0)\nrender(o0)\n"),
+            registry());
+        const auto passes = graph.value(QStringLiteral("passes")).toArray();
+        const auto uniforms = passes.first().toObject().value(QStringLiteral("uniforms")).toObject();
+        check(!passes.isEmpty() && approx(uniforms.value(QStringLiteral("scaleX")).toDouble(), 35.44860678911209),
+              "compileGraphJson resolves rand() into pass uniform");
+    } catch (const std::exception& e) {
+        check(false, e.what());
+    }
+}
+
 void testNonFiniteBindings() {
     const auto validate = [](const QString& body) {
         return validateSrc(QStringLiteral("search synth, filter, classicNoisedeck\n")
@@ -447,6 +628,10 @@ int main(int argc, char** argv) {
         testScopedSeeds();
         return g_failures ? 1 : 0;
     }
+    if (argc == 2 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--random-calls-only")) {
+        testRandomCalls();
+        return g_failures ? 1 : 0;
+    }
     if (argc == 2 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--non-finite-bindings-only")) {
         testNonFiniteBindings();
         return g_failures ? 1 : 0;
@@ -551,6 +736,7 @@ int main(int argc, char** argv) {
     }
     testNonFiniteBindings();
     testScopedSeeds();
+    testRandomCalls();
     // ==================================================================
     // numeric arg resolution: clamp + S002, and pass-through when in range
     // ==================================================================
