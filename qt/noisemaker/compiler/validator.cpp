@@ -2469,32 +2469,35 @@ void Validator::resolveSurfaceArg(QJsonArray& chain, const ParamDef& def, const 
     args.insert(argKey, surf.isUndefined() ? QJsonValue(QJsonValue::Null) : surf);
 }
 
-// 6.2a vec2()/vec4() constructor argument (reference 0553e242):
-// vec2(x, y) on a vec2 parameter, and vec4(x, y, z, w) on a vec4 parameter
-// (the loader registers vec4 parameters as `color`; their default keeps its
-// four components). Any other form, including a wrong component count,
-// takes the branches below.
+// 6.2a Color constructors retain their own component count regardless of
+// the default color. Invalid arity falls through to the color resolver.
 bool Validator::isVecColorConstructor(const ParamDef& def, const QJsonValue& node) {
     if (nodeType(node) != NodeKind::Call) return false;
     const QJsonObject callNode = node.toObject();
     const QString name = callNode.value(QStringLiteral("name")).toString();
     const QJsonArray callArgs = callNode.value(QStringLiteral("args")).toArray();
-    if (callArgs.size() != (name == QStringLiteral("vec2") ? 2 : 4)) return false;
-    if (def.type == QStringLiteral("vec2")) return name == QStringLiteral("vec2");
-    if (def.type == QStringLiteral("color")) {
-        return name == QStringLiteral("vec4") && def.defaultValue.isArray()
-                   && def.defaultValue.toArray().size() == 4;
-    }
-    return false;
+    if (def.type == QStringLiteral("vec2")) return name == QStringLiteral("vec2") && callArgs.size() == 2;
+    if (def.type != QStringLiteral("color") || callNode.value(QStringLiteral("kwargs")).isObject()) return false;
+    return (name == QStringLiteral("vec3") && callArgs.size() == 3)
+        || (name == QStringLiteral("vec4") && callArgs.size() == 4);
 }
 
 void Validator::resolveVecColorConstructorArg(const ParamDef& def, const QJsonValue& node, const QJsonObject& call,
                                               QJsonObject& args, const QString& argKey) {
     QJsonArray value;
+    bool nonFinite = false;
     const QJsonArray callArgs = node.toObject().value(QStringLiteral("args")).toArray();
     for (const QJsonValue& arg : callArgs) {
         if (nodeType(arg) == NodeKind::Number) {
-            value.append(arg.toObject().value(QStringLiteral("value")));
+            const QJsonValue component = arg.toObject().value(QStringLiteral("value"));
+            if (def.type == QStringLiteral("color") && (component.isNull() || !std::isfinite(component.toDouble()))) {
+                const QString got = component.isNull() ? QStringLiteral("null") : js::numberToString(component.toDouble());
+                pushDiag(QStringLiteral("S002"), arg,
+                         QStringLiteral("Argument out of range for '%1' in %2() (got %3, requires a finite number)")
+                             .arg(def.name, call.value(QStringLiteral("name")).toString(), got));
+                nonFinite = true;
+            }
+            value.append(component);
         } else {
             pushDiag(QStringLiteral("S002"), arg,
                       QStringLiteral("Argument out of range for '%1' in %2()")
@@ -2502,7 +2505,7 @@ void Validator::resolveVecColorConstructorArg(const ParamDef& def, const QJsonVa
             value.append(0);
         }
     }
-    args.insert(argKey, value);
+    args.insert(argKey, nonFinite ? def.defaultValue : QJsonValue(value));
 }
 
 // 6.2 color
@@ -3372,6 +3375,9 @@ QJsonObject Validator::run(const QJsonObject& ast) {
     QJsonArray searchNamespaces;
     for (const QString& ns : programSearchOrder_) searchNamespaces.append(ns);
     result.insert(QStringLiteral("searchNamespaces"), searchNamespaces);
+    if (ast.contains(QStringLiteral("gamut"))) {
+        result.insert(QStringLiteral("gamut"), ast.value(QStringLiteral("gamut")).toObject().value(QStringLiteral("value")));
+    }
     if (ast.contains(QStringLiteral("seed"))) {
         result.insert(QStringLiteral("seed"), ast.value(QStringLiteral("seed")).toObject().value(QStringLiteral("value")));
     }

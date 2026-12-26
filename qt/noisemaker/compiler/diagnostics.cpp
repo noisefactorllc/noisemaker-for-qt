@@ -28,6 +28,7 @@ const QMap<QString, DiagnosticInfo>& diagTable() {
         {QStringLiteral("P008"), {"Unknown subchain argument key", "warning", "parser"}},
         {QStringLiteral("P009"), {"Duplicate subchain argument key", "warning", "parser"}},
         {QStringLiteral("P010"), {"Missing ',' between subchain arguments", "warning", "parser"}},
+        {QStringLiteral("P012"), {"Invalid gamut directive", "error", "parser"}},
         {QStringLiteral("P013"), {"Invalid migration directive", "error", "parser"}},
         {QStringLiteral("P014"), {"Invalid shaders directive", "error", "parser"}},
         {QStringLiteral("S001"), {"Unknown identifier", "error", "semantic"}},

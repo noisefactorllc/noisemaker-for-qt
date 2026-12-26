@@ -29,6 +29,7 @@
 #include "../noisemaker/compiler/effect_registry.h"
 #include "../noisemaker/compiler/lexer.h"
 #include "../noisemaker/compiler/parser.h"
+#include "../noisemaker/compiler/tokens.h"
 #include "../noisemaker/compiler/validator.h"
 
 #include <QJsonArray>
@@ -396,6 +397,77 @@ int main(int argc, char** argv) {
     if (argc == 2 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--wide-identities-only")) {
         testWideIdentities();
         return g_failures ? 1 : 0;
+    }
+    {
+        const auto gamut = QStringLiteral("gamut");
+        const auto p3 = QStringLiteral("p3");
+        const auto src = QStringLiteral("search synth\nseed 5; gamut p3;;\nsolid().write(o0)\nrender(o0)");
+        try {
+            const auto directive = nm::parse(nm::lex(src)).value(gamut).toObject();
+            check(directive.value(QStringLiteral("value")) == p3
+                      && directive.value(QStringLiteral("loc")) == nm::ast::loc(2, 9),
+                  "gamut p3 preserves the directive location");
+            check(validateSrc(src).value(gamut) == p3 && nm::compileGraphJson(src, registry()).value(gamut) == p3,
+                  "gamut p3 reaches validation and the compiled graph");
+        } catch (const nm::DslSyntaxError&) {
+            check(false, "gamut p3 is a valid directive");
+        }
+        const auto plain = QStringLiteral("search synth\nsolid().write(o0)\nrender(o0)");
+        check(!nm::compileGraphJson(plain, registry()).contains(gamut), "no implicit gamut directive");
+        for (const auto& invalid : {QStringLiteral("gamut p3\nsearch synth"), QStringLiteral("search synth\ngamut srgb"),
+                                    QStringLiteral("search synth\ngamut p3; gamut p3"),
+                                    QStringLiteral("search synth\nlet x = 1; gamut p3")}) {
+            bool rejected = false;
+            try {
+                nm::parse(nm::lex(invalid));
+            } catch (const nm::DslSyntaxError& error) {
+                rejected = error.diagnostic().value(QStringLiteral("code")) == QStringLiteral("P012");
+            }
+            check(rejected, "misplaced, invalid or duplicate gamut gives P012");
+        }
+    }
+    {
+        const auto color = QStringLiteral("color");
+        const auto solid = [](const QString& body) {
+            return validateSrc(QStringLiteral("search synth\n") + body + QStringLiteral(".write(o0)\nrender(o0)"));
+        };
+        for (const auto& body : {QStringLiteral("solid(color: vec3(1,0,0))"),
+                                 QStringLiteral("let c = vec3(1,0,0); solid(c)")}) {
+            const auto out = solid(body);
+            check(diags(out).isEmpty() && args(out, 0, 0).value(color) == QJsonArray{1, 0, 0},
+                  "named or let-bound vec3 supplies RGB");
+        }
+        for (const auto& body : {QStringLiteral("solid(vec4(1,0,0,0.25))"),
+                                 QStringLiteral("let c = vec4(1,0,0,0.25); solid(color: c)")}) {
+            const auto out = solid(body);
+            check(diags(out).isEmpty() && args(out, 0, 0).value(color) == QJsonArray{1, 0, 0, 0.25},
+                  "positional or let-bound vec4 preserves alpha on RGB defaults");
+        }
+        const auto rgb = solid(QStringLiteral("remap(zone0_bounds: vec3(1,0,0))"));
+        check(diags(rgb).isEmpty() && args(rgb, 0, 0).value(QStringLiteral("zone0_bounds")) == QJsonArray{1, 0, 0},
+              "vec3 preserves RGB on a four-component default");
+        for (const auto& body : {QStringLiteral("solid(vec3(1 / 0,1,0))"),
+                                 QStringLiteral("let c = vec3(1 / 0,1,0); solid(c)"),
+                                 QStringLiteral("solid(vec3(0,0))"), QStringLiteral("solid(vec4(x:0,y:1,z:0,w:0.1))")}) {
+            const auto out = solid(body);
+            check(anyDiagCode(out, QStringLiteral("S002")) && args(out, 0, 0).value(color) == QJsonArray{0.5, 0.5, 0.5},
+                  "non-finite, wrong-arity or keyword color constructors retain the default and report S002");
+        }
+    }
+    {
+        for (const auto& name : {QStringLiteral("o1a"), QStringLiteral("s1_"), QStringLiteral("vol0x"),
+                                 QStringLiteral("geo1a"), QStringLiteral("xyz2b"), QStringLiteral("vel3c"),
+                                 QStringLiteral("rgba4d"), QStringLiteral("mesh56e")}) {
+            const auto tokens = nm::lex(name);
+            check(tokens.size() == 2 && tokens.first().toObject().value(QStringLiteral("type")) == nm::TokenType::IDENT,
+                  "a surface prefix inside an identifier does not split it");
+        }
+        try {
+            const auto out = validateSrc(QStringLiteral("search synth\nlet o1a = 3; let vol0x = 3; solid().write(o0)\nrender(o0)"));
+            check(diags(out).isEmpty(), "surface-prefixed names work in let declarations");
+        } catch (const nm::DslSyntaxError&) {
+            check(false, "surface-prefixed let names parse");
+        }
     }
     testConcurrentIdentities();
     testWideIdentities();

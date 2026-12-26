@@ -179,6 +179,7 @@ private:
     bool hasNamespaceDefault_ = false;
     QJsonObject migrationDirective_;
     QJsonObject seedDirective_;
+    QJsonObject gamutDirective_;
     bool hasShaders_ = false;
     QJsonObject shadersDirective_;
     // A `let` at a part body's top level: a '.' on a later line starts the
@@ -303,6 +304,7 @@ private:
     void parseSearchDirective();
     bool isDirectiveStart(const QString& name) const;
     void parseIntegerDirective(bool seed, bool hasOtherStatements);
+    void parseGamutDirective(bool hasOtherStatements);
     void parseShadersDirective(bool hasOtherStatements);
     void validateNamespace(const Token& token);
     QJsonArray parseBlock();
@@ -420,6 +422,10 @@ QJsonObject Parser::parseProgram() {
             parseIntegerDirective(seed, !plans.isEmpty() || !vars.isEmpty() || !parts.isEmpty() || hasRender);
             continue;
         }
+        if (isDirectiveStart(QStringLiteral("gamut"))) {
+            parseGamutDirective(!plans.isEmpty() || !vars.isEmpty() || !parts.isEmpty() || hasRender);
+            continue;
+        }
         if (isDirectiveStart(QStringLiteral("shaders"))) {
             parseShadersDirective(!plans.isEmpty() || !vars.isEmpty() || !parts.isEmpty() || hasRender);
             continue;
@@ -485,6 +491,7 @@ QJsonObject Parser::parseProgram() {
     if (!parts.isEmpty()) program.insert(QStringLiteral("parts"), parts);
     if (!vars.isEmpty()) program.insert(QStringLiteral("vars"), vars);
     if (!seedDirective_.isEmpty()) program.insert(QStringLiteral("seed"), seedDirective_);
+    if (!gamutDirective_.isEmpty()) program.insert(QStringLiteral("gamut"), gamutDirective_);
     if (!migrationDirective_.isEmpty()) program.insert(QStringLiteral("migration"), migrationDirective_);
     if (hasShaders_) program.insert(QStringLiteral("shaders"), shadersDirective_);
     if (!trailingComments.isEmpty()) program.insert(QStringLiteral("trailingComments"), trailingComments);
@@ -700,6 +707,28 @@ void Parser::parseIntegerDirective(bool seed, bool hasOtherStatements) {
     advance();
     field.insert(QStringLiteral("value"), static_cast<double>(value));
     field.insert(QStringLiteral("loc"), ast::loc(directive.line, directive.col));
+    while (peek().type == TokenType::SEMICOLON) advance();
+}
+
+void Parser::parseGamutDirective(bool hasOtherStatements) {
+    const Token directive = advance();
+    const QString code = QStringLiteral("P012");
+    if (!gamutDirective_.isEmpty()) {
+        throw parserErrorAt(code, QStringLiteral("Only one gamut directive is allowed per program"), directive);
+    }
+    if (hasOtherStatements) {
+        throw parserErrorAt(code, QStringLiteral("'gamut' directive must appear before other statements"), directive);
+    }
+    if (!hasSearch_) {
+        throw parserErrorAt(code, QStringLiteral("'gamut' directive must follow the search directive"), directive);
+    }
+    const Token token = peek();
+    if (token.type != TokenType::IDENT || token.lexeme != QStringLiteral("p3")) {
+        throw parserErrorAt(code, QStringLiteral("The gamut must be p3"), token);
+    }
+    advance();
+    gamutDirective_.insert(QStringLiteral("value"), token.lexeme);
+    gamutDirective_.insert(QStringLiteral("loc"), ast::loc(directive.line, directive.col));
     while (peek().type == TokenType::SEMICOLON) advance();
 }
 

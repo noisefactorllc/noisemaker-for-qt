@@ -432,6 +432,7 @@ QJsonObject compileGraphJson(const QString& source, EffectRegistry& registry,
         {"fields", QJsonObject{{"pos", QJsonArray{0, 0, 5}}, {"target", QJsonArray{0, 0, 0}}, {"up", QJsonArray{0, 1, 0}},
                                {"fov", 60}, {"height", 2}, {"near", 0.1}, {"far", 1000}}}});
     graph.insert(QStringLiteral("seed"), validated.value(QStringLiteral("seed")));
+    graph.insert(QStringLiteral("gamut"), validated.value(QStringLiteral("gamut")));
     if (!expanded.elementKeys.isEmpty()) graph.insert(QStringLiteral("elementKeys"), expanded.elementKeys);
     graph.insert(QStringLiteral("stepStateKeys"), expanded.stepStateKeys);
     return graph;
