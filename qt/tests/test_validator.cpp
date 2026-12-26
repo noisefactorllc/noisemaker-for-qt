@@ -98,6 +98,82 @@ bool anyDiagCode(const QJsonObject& out, const QString& code) {
     return false;
 }
 
+void testScopedSeeds() {
+    // Expected draws from tools/dump-validate.mjs with the pinned engine.
+    const auto program = [](const QString& body, bool seeded = true) {
+        return validateSrc(QStringLiteral("search synth, mixer\n")
+            + (seeded ? QStringLiteral("seed 7\n") : QString())
+            + body + QStringLiteral("\nrender(o0)\n"));
+    };
+    const auto seed = [](const QJsonObject& out, int index = 0) {
+        return args(out, 0, index).value(QStringLiteral("seed")).toInt(-1);
+    };
+    const auto branchSeed = [&](const QJsonArray& plans) {
+        return seed(QJsonObject{{QStringLiteral("plans"), plans}});
+    };
+    const auto let = program(QStringLiteral("let n = noise()\nn().write(o0)\nn().write(o1)"));
+    check(diags(let).isEmpty() && seed(let) == 74
+              && args(let, 1, 0).value(QStringLiteral("seed")) == 74,
+          "a let draws once under its declaration key across uses");
+    const auto rebound = program(QStringLiteral("let n = noise()\nn().write(o0)\nlet n = noise()\nn().write(o1)"));
+    check(seed(rebound) == 74 && args(rebound, 1, 0).value(QStringLiteral("seed")) == 18,
+          "a repeated let gets the next declaration key");
+    check(seed(program(QStringLiteral("let n = noise(_id: \"pin\")\nn().write(o0)"))) == 75,
+          "a let honors an explicit element id");
+    const auto nested = program(QStringLiteral("noise().blendMode(blendTex: noise()).write(o0)"));
+    check(diags(nested).isEmpty() && seed(nested) == 8 && seed(nested, 1) == 93,
+          "a surface argument draws under its parent's original parameter name");
+    const auto named = program(QStringLiteral("noise().blendMode(tex: cell()).write(o0)"));
+    const auto positional = program(QStringLiteral("noise().blendMode(cell()).write(o0)"));
+    check(seed(named, 1) == 97 && seed(positional, 1) == 97 && diags(positional).isEmpty(),
+          "both named and positional surface inputs give cell the same draw");
+    const auto deep = program(QStringLiteral("noise().blendMode(tex: cell().blendMode(tex: noise())).write(o0)"));
+    check(seed(deep, 1) == 97 && seed(deep, 2) == 40, "nested inputs retain the full surface path");
+    const auto surfaceLet = program(QStringLiteral("let n = noise()\nnoise().blendMode(tex: n()).write(o0)"));
+    check(seed(surfaceLet) == 22 && seed(surfaceLet, 1) == 74, "a let passed as an input keeps its declaration draw");
+    const auto cond = program(QStringLiteral(
+        "if (1) { noise().write(o0) } elif (0) { noise().write(o1) } else { noise().write(o2) }"));
+    const auto branch = cond.value(QStringLiteral("plans")).toArray().at(0).toObject();
+    check(branchSeed(branch.value(QStringLiteral("then")).toArray()) == 53
+              && branchSeed(branch.value(QStringLiteral("elif")).toArray().at(0).toObject()
+                                .value(QStringLiteral("then")).toArray()) == 50
+              && branchSeed(branch.value(QStringLiteral("else")).toArray()) == 14,
+          "if, elif and else draw under distinct branch keys");
+    const auto local = program(QStringLiteral("noise(_seed: 4).write(o0)"), false);
+    check(diags(local).isEmpty() && seed(local) == 79 && local.value(QStringLiteral("draws")).toBool()
+              && step(local, 0, 0).value(QStringLiteral("inheritedSeeds")).toObject().value(QStringLiteral("seed")).toBool(),
+          "an element _seed starts a draw scope without a program seed");
+    const auto authored = program(QStringLiteral("noise(_seed: 4, seed: 17).write(o0)"), false);
+    check(diags(authored).isEmpty() && seed(authored) == 17 && !authored.contains(QStringLiteral("draws"))
+              && step(authored, 0, 0).value(QStringLiteral("authoredSeeds")).toArray() == QJsonArray{QStringLiteral("seed")},
+          "an authored seed takes precedence over an element _seed");
+    const auto inner = program(QStringLiteral("noise().blendMode(blendTex: noise(), _seed: 4).write(o0)"), false);
+    check(seed(inner) == 1 && seed(inner, 1) == 10, "a local seed reaches nested surface calls only");
+    const auto part = program(QStringLiteral("part p { noise().write(o0) }\nuse(p, _seed: 4)\nnoise().write(o1)"));
+    check(diags(part).isEmpty()
+              && branchSeed(part.value(QStringLiteral("plans")).toArray().at(0).toObject().value(QStringLiteral("then")).toArray()) == 32
+              && args(part, 1, 0).value(QStringLiteral("seed")) == 8,
+          "use(_seed:) restarts draws under the part and restores the outer seed");
+    const auto uses = program(QStringLiteral("part p { let n = noise()\nn().write(o0) }\nuse(p, _seed: 4)\nuse(p, _seed: 4)"));
+    const auto plans = uses.value(QStringLiteral("plans")).toArray();
+    check(diags(uses).isEmpty() && plans.size() == 2
+              && branchSeed(plans.at(0).toObject().value(QStringLiteral("then")).toArray()) == 88
+              && branchSeed(plans.at(1).toObject().value(QStringLiteral("then")).toArray()) == 88,
+          "the same part seed restarts the declaration scope on each use");
+    const auto siblings = program(QStringLiteral("noise(_seed: 4).write(o0)\nnoise().write(o1)"));
+    check(args(siblings, 0, 0).value(QStringLiteral("_seed")) == 4 && seed(siblings) == 79
+              && args(siblings, 1, 0).value(QStringLiteral("seed")) == 22,
+          "a local seed survives in the arguments without affecting the next element");
+    check(seed(program(QStringLiteral("noise(_seed: 0).write(o0)"))) == 86
+              && seed(program(QStringLiteral("noise(_seed: 4294967295).write(o0)"))) == 17,
+          "both endpoints of the unsigned seed range are accepted");
+    check(anyDiagCode(program(QStringLiteral("noise(_seed: 1.25).write(o0)")), QStringLiteral("S012"))
+              && anyDiagCode(program(QStringLiteral("part p { noise().write(o0) }\nuse(p, _seed: 4294967296)")), QStringLiteral("S012")),
+          "invalid element and part seeds are rejected");
+    check(anyDiagCode(program(QStringLiteral("noise(_seed: rand(0,1)).write(o0)")), QStringLiteral("S013")),
+          "a random call cannot supply _seed");
+}
+
 void testNonFiniteBindings() {
     const auto validate = [](const QString& body) {
         return validateSrc(QStringLiteral("search synth, filter, classicNoisedeck\n")
@@ -291,6 +367,10 @@ void testWideIdentities() {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--scoped-seeds-only")) {
+        testScopedSeeds();
+        return g_failures ? 1 : 0;
+    }
     if (argc == 2 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--non-finite-bindings-only")) {
         testNonFiniteBindings();
         return g_failures ? 1 : 0;
@@ -305,6 +385,7 @@ int main(int argc, char** argv) {
         return g_failures ? 1 : 0;
     }
     testNonFiniteBindings();
+    testScopedSeeds();
     // ==================================================================
     // numeric arg resolution: clamp + S002, and pass-through when in range
     // ==================================================================
