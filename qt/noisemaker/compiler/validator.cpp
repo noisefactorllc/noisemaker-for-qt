@@ -927,6 +927,9 @@ void copyLetMarks(const QJsonObject& from, QJsonObject& to) {
         QStringLiteral("_letPartInstance"),
         QStringLiteral("_letCounted"),
         QStringLiteral("_heldByLet"),
+        QStringLiteral("_letActiveId"),
+        QStringLiteral("_letCallSiteKwargs"),
+        QStringLiteral("_letStoredPosCount"),
     };
     for (const QString& mark : kMarks) {
         if (from.contains(mark)) to.insert(mark, from.value(mark));
@@ -3346,7 +3349,8 @@ QJsonValue Validator::resolveArgs(QJsonArray& chain, const OpSpec& spec, const Q
             // A renamed input keeps its original draw key.
             const QString parameter = drawParamName(opName, argKey);
             QScopedValueRollback<QString> restoreKey(valueKey_, elementKey + QLatin1Char('/') + parameter);
-            ActiveLetGuard activeLetGuard(activeLetCalls_, fromStoredLet ? activeLetId : QString());
+            ActiveLetGuard activeLetGuard(activeLetCalls_,
+                                          fromStoredLet ? (activeLetId + QLatin1Char('\x01') + def.name) : QString());
             resolveSurfaceArg(chain, def, node, call, args, argKey, writeName);
         } else if (isVecColorConstructor(def, node)) {
             resolveVecColorConstructorArg(def, node, call, args, argKey);

@@ -2143,6 +2143,12 @@ int main(int argc, char** argv) {
                  QStringLiteral("search synth, mixer\npart p {\n  let a = blendMode(blendTex: noise().a())\n  let a = a()\n  solid().a()\n}\nuse(p).write(o0)\nrender(o0)\n")},
                 {"positional self-referential let throws cleanly",
                  QStringLiteral("search synth, mixer\nlet a = blendMode(noise().a())\nsolid().a().write(o0)\nrender(o0)\n")},
+                {"multi-input self-referential let throws cleanly",
+                 QStringLiteral("search synth, mixer\nseed 5\nlet f = channelCombine(rTex: noise(), gTex: f())\nf().write(o0)\nrender(o0)\n")},
+                {"alternating-input self-referential let throws cleanly",
+                 QStringLiteral("search synth, mixer\nseed 5\nlet f = channelCombine(rTex: f(rTex: noise()), gTex: f(gTex: solid()))\nf().write(o0)\nrender(o0)\n")},
+                {"ring of lets throws cleanly",
+                 QStringLiteral("search synth, mixer\nseed 5\nlet a = blendMode(blendTex: noise().b())\nlet b = blendMode(blendTex: noise().a())\nsolid().a().write(o0)\nrender(o0)\n")},
             };
             for (const auto& entry : recursiveCases) {
                 bool caught = false;
@@ -2177,7 +2183,14 @@ int main(int argc, char** argv) {
                 "search synth, mixer\nseed 5\nlet a = blendMode(blendTex: noise().a(blendTex: solid()))\n"
                 "solid().a().write(o0)\nrender(o0)\n"));
             check(diags(selfOverrideInBody).isEmpty(), "let whose body calls itself with a terminating override succeeds cleanly");
-            check(!hasLeakedCompilerMark(selfOverrideInBody) && !hasLeakedCompilerMark(nestedLetInLet),
+
+            const QJsonObject multiInputSelfOverride = validateSrc(QStringLiteral(
+                "search synth, mixer\nseed 5\nlet f = channelCombine(rTex: noise(), gTex: f(gTex: solid()))\n"
+                "f().write(o0)\nrender(o0)\n"));
+            check(diags(multiInputSelfOverride).isEmpty(),
+                  "multi-input let calling itself with a terminating override on one input succeeds cleanly");
+            check(!hasLeakedCompilerMark(selfOverrideInBody) && !hasLeakedCompilerMark(nestedLetInLet)
+                      && !hasLeakedCompilerMark(multiInputSelfOverride),
                   "nested let cycle-guard metadata never leaks into compiled plans");
         }
     }
