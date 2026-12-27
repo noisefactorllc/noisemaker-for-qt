@@ -737,6 +737,34 @@ void testElementIdAndCooperatingGroups(nm::EffectRegistry& reg) {
     check(trailSpecs == 2, "two pointsRender() instances isolate distinct global_points_trail textures");
 }
 
+void testInlineSolidAfterVolume(nm::EffectRegistry& reg) {
+    const auto validated = compileValidate(
+        QStringLiteral("search synth, synth3d\n"
+                       "noise3d(volumeSize: x16).solid(color: #00ff00).write(o0)\nrender(o0)"), reg);
+    check(validated.value(QStringLiteral("diagnostics")).toArray().isEmpty(),
+          "solid after a volume validates without diagnostics");
+    const auto graph = nm::expand(validated, reg);
+    check(graph.errors.isEmpty() && graph.renderSurface == QStringLiteral("o0") && graph.passes.size() == 3,
+          "volume, solid and write blit expand to o0");
+    if (graph.passes.size() != 3) return;
+
+    const auto& volume = graph.passes.at(0);
+    const auto& solid = graph.passes.at(1);
+    const auto& blit = graph.passes.at(2);
+    check(volume.effectKey == QStringLiteral("synth3d.noise3d")
+          && volume.outputs.contains({QStringLiteral("color"), QStringLiteral("node_0_volumeCache")}),
+          "noise3d writes a separate volume texture");
+    check(solid.effectKey == QStringLiteral("synth.solid") && solid.inputs.isEmpty() && !solid.inheritsVolumeSize,
+          "the inline solid takes no texture or size from the volume");
+    check(solid.uniforms.value(QStringLiteral("color")) == QJsonArray{0, 1, 0, 1}
+          && solid.uniforms.value(QStringLiteral("alpha")) == 1,
+          "the inline solid is opaque green");
+    check(solid.outputs.contains({QStringLiteral("color"), QStringLiteral("node_1_out")}) && blit.isBlit
+          && blit.inputs.contains({QStringLiteral("src"), QStringLiteral("node_1_out")})
+          && blit.outputs.contains({QStringLiteral("color"), QStringLiteral("global_o0")}),
+          "the final blit writes the solid to o0");
+}
+
 void testInlineStartersAndParticleForwarding() {
     nm::EffectRegistry reg;
     const QByteArray genSrc = R"({
@@ -1578,6 +1606,7 @@ int main() {
     testSimulation();
     testDiscreteIntegerCoercion(reg);
     testElementIdAndCooperatingGroups(reg);
+    testInlineSolidAfterVolume(reg);
     testInlineStartersAndParticleForwarding();
     testPortableAdmission();
     testEmitterStateSizePreservation(reg);
