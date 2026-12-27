@@ -386,6 +386,18 @@ void testShadersPragma(nm::EffectRegistry& reg) {
         }
         check(threwP014, "invalid shaders pragma throws P014");
     }
+
+    bool rejectedVersion = false;
+    try {
+        (void)nm::parse(nm::lex(QStringLiteral("search synth\nshaders 99\nnoise().write(o0)")));
+    } catch (const nm::DslSyntaxError& e) {
+        const auto diagnostic = e.diagnostic();
+        const auto location = diagnostic.value(QStringLiteral("location")).toObject();
+        rejectedVersion = diagnostic.value(QStringLiteral("code")).toString() == QStringLiteral("P014")
+                          && location.value(QStringLiteral("line")).toInt() == 2
+                          && location.value(QStringLiteral("column")).toInt() == 9;
+    }
+    check(rejectedVersion, "unsupported shaders version reports P014 at the numeric token on line 2, column 9");
 }
 
 void testFrameIntegers(nm::EffectRegistry& reg) {
