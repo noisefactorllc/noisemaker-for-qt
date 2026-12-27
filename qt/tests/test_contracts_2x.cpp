@@ -557,6 +557,28 @@ void testElementIdAndCooperatingGroups(nm::EffectRegistry& reg) {
           && next.value(QStringLiteral("keyName")) == QStringLiteral("noise_2'")
           && hasDiagCode(names, QStringLiteral("S014")), "an occurrence yields to an authored id");
 
+    const auto feedbackHistory = [&](const QString& source, const QString& label) {
+        const auto validated = compileValidate(source, reg);
+        const auto graph = nm::expand(validated, reg);
+        const auto element = graph.elementKeys.value(label).toObject();
+        const auto history = element.value(QStringLiteral("state")).toObject().value(QStringLiteral("_selfTex")).toString();
+        check(validated.value(QStringLiteral("diagnostics")).toArray().isEmpty() && graph.errors.isEmpty()
+              && graph.textureSpecs.contains(history), "feedback expands with the named history texture");
+        return history;
+    };
+    const auto hero = feedbackHistory(
+        QStringLiteral("search synth, filter\nnoise().feedback(_id: \"hero\").write(o0)\nrender(o0)"), QStringLiteral("hero"));
+    const auto moved = feedbackHistory(
+        QStringLiteral("search synth, filter\nnoise().write(o1)\nnoise().feedback(_id: \"hero\").write(o0)\nrender(o0)"),
+        QStringLiteral("hero"));
+    const auto other = feedbackHistory(
+        QStringLiteral("search synth, filter\nnoise().write(o1)\nnoise().feedback(_id: \"other\").write(o0)\nrender(o0)"),
+        QStringLiteral("other"));
+    check(hero == QStringLiteral("id_hero@filter.feedback__selfTex") && moved == hero,
+          "an earlier output leaves the hero feedback history unchanged");
+    check(other == QStringLiteral("id_other@filter.feedback__selfTex") && other != moved,
+          "another feedback label at the same position has its own history");
+
     // Duplicate _id emits S010 and marks second element idDuplicate
     const QJsonObject dupVal = compileValidate(
         QStringLiteral("search synth, filter\n"
